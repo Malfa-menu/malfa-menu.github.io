@@ -18,6 +18,7 @@ from . import db, server
 
 os.environ.setdefault("MALFA_TRUST_PROXY", "1")      # the host's proxy puts the real client in X-Forwarded-For
 os.environ.setdefault("MALFA_QUIET", "1")
+os.environ.setdefault("MALFA_HTTPS_REDIRECT", "1")  # pages opened over plain http go to https (phone location needs it)
 
 
 class _Headers(dict):
@@ -34,6 +35,8 @@ class _Headers(dict):
             self["Content-Length"] = environ["CONTENT_LENGTH"]
         if "X-Forwarded-Proto" not in self and (environ.get("wsgi.url_scheme") == "https" or environ.get("HTTPS") in ("on", "1")):
             self["X-Forwarded-Proto"] = "https"
+        elif "X-Forwarded-Proto" not in self and environ.get("wsgi.url_scheme") == "http" and os.environ.get("MALFA_HTTPS_REDIRECT") == "1":
+            self["X-Forwarded-Proto"] = "http"
 
     def get(self, key, default=None):
         return super().get(key.title(), default)

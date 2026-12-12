@@ -537,10 +537,10 @@ class T5Wsgi(unittest.TestCase):
         import io
         from malfa_hr import wsgi
 
-        def call(method, path, body=b"", headers=None):
+        def call(method, path, body=b"", headers=None, scheme="https"):
             env = {"REQUEST_METHOD": method, "PATH_INFO": path.split("?")[0], "QUERY_STRING": path.partition("?")[2],
                    "wsgi.input": io.BytesIO(body), "CONTENT_LENGTH": str(len(body)), "REMOTE_ADDR": "10.0.0.5",
-                   "wsgi.url_scheme": "https", "CONTENT_TYPE": "application/json"}
+                   "wsgi.url_scheme": scheme, "CONTENT_TYPE": "application/json", "HTTP_HOST": "malfa.example.com"}
             for k, v in (headers or {}).items():
                 env["HTTP_" + k.upper().replace("-", "_")] = v
             out = {}
@@ -558,6 +558,14 @@ class T5Wsgi(unittest.TestCase):
         self.assertTrue(st.startswith("403"))   # no CSRF header
         st, _, data = call("GET", "/api/admin/dashboard")
         self.assertTrue(st.startswith("401"))
+        # Plain http: pages go to https; the device endpoint and the API are left alone.
+        st, h, _ = call("GET", "/", scheme="http")
+        self.assertTrue(st.startswith("302"))
+        self.assertEqual(h["Location"], "https://malfa.example.com/")
+        st, _, _ = call("GET", "/", scheme="https")
+        self.assertTrue(st.startswith("200"))
+        st, _, _ = call("GET", "/iclock/cdata?SN=WSGI1", scheme="http")
+        self.assertTrue(st.startswith("200"))
 
 
 class T6MobilePunch(Base):
