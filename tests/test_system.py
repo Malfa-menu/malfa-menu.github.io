@@ -661,6 +661,7 @@ class T6MobilePunch(Base):
         # No header, or https: served as usual. Device traffic is never redirected.
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/") as resp:
             self.assertEqual(resp.status, 200)
+            self.assertIn("geolocation=(self)", resp.headers["Permissions-Policy"])   # the punch button needs it
         r = urllib.request.Request(f"http://127.0.0.1:{self.port}/admin", headers={"X-Forwarded-Proto": "https"})
         with urllib.request.urlopen(r) as resp:
             self.assertEqual(resp.status, 200)
