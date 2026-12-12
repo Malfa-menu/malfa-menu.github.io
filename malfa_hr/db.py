@@ -263,6 +263,10 @@ DEFAULT_SETTINGS = {
     "adms_lock_ip": True,           # quarantine device punches that arrive from a new IP until approved
     "ramadan_start": "",
     "ramadan_end": "",
+    "mobile_punch": False,          # employees may punch from their phone on the employee site
+    "mobile_punch_lat": "",         # café location; a phone punch counts only within the radius below
+    "mobile_punch_lng": "",
+    "mobile_punch_radius": 100,     # metres
 }
 
 
@@ -292,6 +296,7 @@ MIGRATIONS = [
     ("punches", "review", "INTEGER NOT NULL DEFAULT 0"),
     ("punches", "ip", "TEXT"),
     ("device_commands", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("employees", "mobile_punch", "INTEGER NOT NULL DEFAULT 1"),
 ]
 
 

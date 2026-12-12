@@ -70,6 +70,15 @@
     a2hs: ["أضف ملفى للشاشة الرئيسية: اضغط مشاركة ثم \"إضافة إلى الشاشة الرئيسية\"", "Add Malfa to your Home Screen: tap Share, then \"Add to Home Screen\""],
     days_n: ["{0} يوم", "{0} days"], after_leave: ["رصيدك بعدها {0} يوم", "Balance after: {0} days"], over_balance: ["أكثر من رصيدك ({0} يوم)", "More than your balance ({0} days)"],
     end_before: ["تاريخ النهاية قبل البداية", "The end date is before the start date"], hours_left: ["باقي {0}", "{0} to go"],
+    mp_title: ["البصمة من الجوال", "Punch from your phone"], mp_in: ["بصمة دخول", "Punch in"], mp_out: ["بصمة خروج", "Punch out"],
+    mp_hint: ["لازم تكون في المقهى. نتحقق من موقعك وقت البصمة بس، وما نتابعه.", "You need to be at the café. We check your location only when you punch, never in between."],
+    mp_last: ["آخر بصمة {0}", "Last punch {0}"], mp_locating: ["نحدد موقعك…", "Finding your location…"], mp_sending: ["نسجل بصمتك…", "Saving your punch…"],
+    mp_done_in: ["تم تسجيل دخولك {0}", "Punched in at {0}"], mp_done_out: ["تم تسجيل خروجك {0}", "Punched out at {0}"],
+    mp_denied: ["اسمح للموقع بالوصول لموقعك: من إعدادات المتصفح أو الجوال، ثم حاول مرة ثانية", "Allow location for this site in your browser or phone settings, then try again"],
+    mp_unavail: ["ما قدرنا نحدد موقعك. شغّل الموقع (GPS) وحاول مرة ثانية", "We couldn't get your location. Turn on Location (GPS) and try again"],
+    mp_timeout: ["تحديد الموقع أخذ وقت طويل. حاول مرة ثانية قرب الباب أو الشباك", "Getting your location took too long. Try again near a door or window"],
+    mp_insecure: ["البصمة تحتاج الرابط الآمن. افتح الموقع من {0}", "Punching needs the secure link. Open {0}"],
+    mp_from_phone: ["من الجوال", "from phone"],
   };
   let lang = localStorage.getItem("mhr_lang") || "ar";
   const t = (k, ...a) => { let s = (T[k] || [k, k])[lang === "en" ? 1 : 0]; a.forEach((v, i) => { s = s.replace(`{${i}}`, v); }); return s; };
@@ -286,6 +295,7 @@
         h("div", null, h("span", { text: t("out") }), h("b", { text: r.out ? time(r.out) : "—" })),
         h("div", null, h("span", { text: t("worked") }), h("b", { text: r.worked ? hm(r.worked) : "—" }))) : null);
 
+    const punchCard = d.mobile_punch && d.mobile_punch.enabled ? mobilePunchCard(d.mobile_punch) : null;
     const act = (label, ic, color, fn) => h("button", { type: "button", onclick: fn }, h("span", { class: "circ", style: { background: color } }, icon(ic)), h("span", { text: label }));
     const actions = h("div", { class: "actions" },
       act(t("new_leave"), "leaf", "var(--green)", leaveForm),
@@ -308,6 +318,7 @@
       row({ cls: "with-tile" }, tile("bell", "var(--red)"), main(a.title, a.body))))] : [];
     return page(t("hello", first), date(d.date, { weekday: "long", day: "numeric", month: "long" }),
       widget,
+      punchCard,
       d.incoming_swaps ? h("div", { class: "banner" }, icon("swap"), h("span", { text: t("swap_incoming", d.incoming_swaps) }), h("a", { href: "#/requests?tab=swaps", text: t("view") })) : null,
       sm.missing_punch ? h("div", { class: "banner" }, icon("alert"), h("span", { text: t("missing_note") }), h("a", { href: "#/attendance", text: t("view") })) : null,
       actions,
@@ -321,6 +332,38 @@
       h("div", { class: "list" }, row({ onclick: leaveForm, cls: "with-tile" }, tile("leaf", "var(--green)"),
         main(`${n(Math.floor(d.leave.balance * 2) / 2)} ${t("days")}`, t("balance_note")), h("span", { class: "val", text: t("new_leave") }), chev())),
       docs, ann, a2hsHint());
+  }
+
+  // Punch from the phone: the location is read once, at the moment of the punch, and the server decides.
+  function mobilePunchCard(mp) {
+    const out = mp.next === "out";
+    const status = h("p", { class: "mp-status", role: "status", "aria-live": "polite", text: mp.last ? t("mp_last", time(mp.last)) : t("mp_hint") });
+    const btn = h("button", { class: "mp-btn " + (out ? "out" : "in"), type: "button" }, icon("finger"), h("span", { text: t(out ? "mp_out" : "mp_in") }));
+    const busy = (on, msg) => { btn.disabled = on; btn.classList.toggle("busy", on); if (msg) status.textContent = msg; };
+    btn.addEventListener("click", () => {
+      if (!window.isSecureContext || !navigator.geolocation) {
+        status.textContent = t("mp_insecure", "https://" + location.host);
+        return;
+      }
+      busy(true, t("mp_locating"));
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        busy(true, t("mp_sending"));
+        try {
+          const r = await api("POST", "/api/portal/punch", { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+          toast(t(r.kind === "out" ? "mp_done_out" : "mp_done_in", time(r.ts)));
+          if (navigator.vibrate) navigator.vibrate(40);
+          route();
+        } catch (e) {
+          busy(false, errText(e.message));
+          status.classList.add("err");
+        }
+      }, (err) => {
+        busy(false, t(err.code === 1 ? "mp_denied" : err.code === 3 ? "mp_timeout" : "mp_unavail"));
+        status.classList.add("err");
+      }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    });
+    return h("section", { class: "mp-card" },
+      h("div", { class: "mp-head" }, icon("pin"), h("span", { text: t("mp_title") })), btn, status);
   }
 
   // ------------------------------------------------------------ attendance
@@ -359,7 +402,8 @@
   }
 
   function dayDetail(r, alreadySent) {
-    const punches = (r.punches || []).map((p) => row(null, main(time(p)), h("span", { class: "val", text: dayShort(p.slice(0, 10)) })));
+    const punches = (r.punches || []).map((p, i) => row(null, main(time(p), (r.sources || [])[i] === "mobile" ? t("mp_from_phone") : null),
+      h("span", { class: "val", text: dayShort(p.slice(0, 10)) })));
     const body = h("div", null,
       h("p", null, stChip(r), " ", r.shift_name ? `${pick(r.shift_name, r.shift_name_en)} ${time(r.start)} – ${time(r.end)}` : ""),
       sec(t("punches")), h("div", { class: "list" }, punches.length ? punches : row(null, h("div", { class: "muted", text: t("no_punches") }))),

@@ -1,5 +1,6 @@
 """Employee site API (/api/portal/...). Every endpoint returns only the signed-in employee's own data."""
 import json
+import math
 import re
 from datetime import timedelta
 
@@ -179,7 +180,69 @@ def home(req):
             "cycle": {"start": cstart.isoformat(), "end": cend.isoformat(), "pay_date": payroll.pay_date_for(cend, st),
                       "summary": attendance.summarize(days)},
             "leave": leave_balance(e), "documents": docs, "incoming_swaps": incoming,
+            "mobile_punch": mobile_status(e, st, today_rec),
             "announcements": db.q("SELECT * FROM announcements ORDER BY id DESC LIMIT 3")}
+
+
+def distance_m(lat1, lng1, lat2, lng2):
+    """Great-circle distance in metres."""
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(min(1.0, a)))
+
+
+MAX_ACCURACY_M = 500      # a reading vaguer than this is refused: the phone does not know where it is
+ACCURACY_SLACK_M = 50     # how much of the phone's own uncertainty is forgiven at the edge of the circle
+MOBILE_GAP_S = 60         # one punch a minute at most
+
+
+def mobile_status(e, st, today_rec):
+    if not attendance.mobile_allowed(e, st):
+        return {"enabled": False}
+    punches = (today_rec or {}).get("punches") or []
+    return {"enabled": True, "next": "out" if len(punches) % 2 else "in", "radius": int(st["mobile_punch_radius"]),
+            "last": punches[-1] if punches else None}
+
+
+@route("POST", "/api/portal/punch", "employee")
+def mobile_punch(req):
+    """Punch in or out from the phone. Counts only inside the circle around the café; the time is the server's."""
+    e = req.user
+    st = db.get_settings()
+    if not attendance.mobile_allowed(e, st):
+        raise HTTPError(403, "البصمة من الجوال مو مفعلة لك | Phone punching isn't enabled for you")
+    if st.get("mobile_punch_lat") in ("", None) or st.get("mobile_punch_lng") in ("", None):
+        raise HTTPError(400, "الإدارة ما حددت موقع المقهى لسه | The café location isn't set yet")
+    b = req.json()
+    lat = num(b, "lat", True, lo=-90, hi=90)
+    lng = num(b, "lng", True, lo=-180, hi=180)
+    acc = num(b, "accuracy", default=0, lo=0, hi=1_000_000)
+    if acc > MAX_ACCURACY_M:
+        raise HTTPError(400, "موقعك مو دقيق. فعّل الموقع الدقيق في الجوال وحاول مرة ثانية | "
+                             "Your location isn't precise. Turn on precise location and try again")
+    dist = distance_m(lat, lng, float(st["mobile_punch_lat"]), float(st["mobile_punch_lng"]))
+    radius = int(st["mobile_punch_radius"])
+    if dist - min(acc, ACCURACY_SLACK_M) > radius:
+        db.audit(me_actor(req), "portal.punch_refused", "employee", e["id"], {"distance": int(dist), "accuracy": int(acc)})
+        away = int(round(dist))
+        raise HTTPError(400, f"أنت بعيد عن المقهى ({away} م). البصمة تنحسب داخل {radius} م فقط | "
+                             f"You're {away} m from the café. Punches only count within {radius} m")
+    now = db.now()
+    pins = attendance.punch_pins(e)
+    since = (now - timedelta(seconds=MOBILE_GAP_S)).strftime(attendance.FMT)
+    if db.q1(f"SELECT id FROM punches WHERE deleted=0 AND pin IN ({','.join('?' * len(pins))}) AND ts > ?", (*pins, since)):
+        raise HTTPError(429, "سجلنا بصمتك قبل شوي | You just punched")
+    ts = now.strftime(attendance.FMT)
+    pid = db.x("INSERT OR IGNORE INTO punches(pin, ts, source, verify, note, created_by, created_at, ip) VALUES (?,?,?,?,?,?,?,?)",
+               (attendance.app_pin(e), ts, "mobile", "phone", f"من الجوال، على بعد {int(round(dist))} م (دقة {int(round(acc))} م)",
+                me_actor(req), db.now_s(), req.ip))
+    db.audit(me_actor(req), "portal.punch", "punch", pid, {"distance": int(dist), "accuracy": int(acc)})
+    bday = business_today()
+    rec = attendance.compute([e], bday, bday)[e["id"]][-1]
+    count = rec["punches"].index(ts) + 1 if ts in rec["punches"] else max(1, len(rec["punches"]))
+    return {"ok": True, "ts": ts, "kind": "in" if count % 2 else "out", "distance": int(round(dist))}
 
 
 @route("GET", "/api/portal/attendance", "employee")

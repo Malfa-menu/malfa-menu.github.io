@@ -251,7 +251,8 @@ def unmapped_pins(days):
     since = (db.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     return db.q("SELECT p.pin, COUNT(*) n, MAX(p.ts) last, MAX(u.name) device_name FROM punches p "
                 "LEFT JOIN device_users u ON u.pin=p.pin "
-                "WHERE p.deleted=0 AND p.ts >= ? AND p.pin NOT IN (SELECT device_pin FROM employees WHERE device_pin IS NOT NULL) "
+                "WHERE p.deleted=0 AND p.ts >= ? AND p.pin NOT LIKE 'app-%' "
+                "AND p.pin NOT IN (SELECT device_pin FROM employees WHERE device_pin IS NOT NULL) "
                 "GROUP BY p.pin ORDER BY last DESC", (since,))
 
 
@@ -361,6 +362,8 @@ def read_employee(b, existing=None):
         data["gender"] = choice(b, "gender", ["M", "F"], "M")
     if "is_saudi" in b or existing is None:
         data["is_saudi"] = 1 if b.get("is_saudi") in (True, 1, "1", "true") else 0
+    if "mobile_punch" in b or existing is None:
+        data["mobile_punch"] = 0 if b.get("mobile_punch") in (False, 0, "0", "false") else 1
     if "is_muslim" in b or existing is None:
         data["is_muslim"] = 0 if b.get("is_muslim") in (False, 0, "0", "false") else 1
     if "contract_type" in b or existing is None:
@@ -732,21 +735,20 @@ def attendance_range(req):
 def punch_add(req):
     b = req.json()
     e = get_emp(int(num(b, "employee_id", True)))
-    if not e["device_pin"]:
-        raise HTTPError(400, "حدد رقم البصمة للموظف أولًا")
+    pin = attendance.manual_pin(e)
     ts = s(b, "ts", True, 19).replace("T", " ")
     if len(ts) == 16:
         ts += ":00"
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", ts):
         raise HTTPError(400, "وقت البصمة غير صالح")
     note = s(b, "note", True, 200)
-    existing = db.q1("SELECT id, deleted FROM punches WHERE pin=? AND ts=?", (e["device_pin"], ts))
+    existing = db.q1("SELECT id, deleted FROM punches WHERE pin=? AND ts=?", (pin, ts))
     if existing:
         db.x("UPDATE punches SET deleted=0, note=? WHERE id=?", (note, existing["id"]))
         pid = existing["id"]
     else:
         pid = db.x("INSERT INTO punches(pin, ts, source, note, created_by, created_at) VALUES (?,?,?,?,?,?)",
-                   (e["device_pin"], ts, "manual", note, actor(req), db.now_s()))
+                   (pin, ts, "manual", note, actor(req), db.now_s()))
     db.audit(actor(req), "punch.add", "punch", pid, {"employee_id": e["id"], "ts": ts, "note": note})
     bday = (attendance.datetime.strptime(ts, attendance.FMT) - timedelta(hours=int(db.get_settings()["day_boundary_hour"]))).date()
     return {"ok": True, "id": pid, "retro": payroll.retro_check(e["id"], bday, actor(req))}
@@ -758,7 +760,8 @@ def punch_delete(req):
     e = get_emp(int(num(b, "employee_id", True)))
     ts = s(b, "ts", True, 19)
     note = s(b, "note", True, 200)
-    p = db.q1("SELECT * FROM punches WHERE pin=? AND ts=? AND deleted=0", (e["device_pin"], ts))
+    pins = attendance.punch_pins(e)
+    p = db.q1(f"SELECT * FROM punches WHERE pin IN ({','.join('?' * len(pins))}) AND ts=? AND deleted=0", (*pins, ts))
     if not p:
         raise HTTPError(404, "البصمة غير موجودة")
     db.x("UPDATE punches SET deleted=1, note=? WHERE id=?", (note, p["id"]))
@@ -833,12 +836,10 @@ def attendance_request_decide(req):
     e = get_emp(r["employee_id"])
     if decision == "approved":
         if r["kind"] in ("missing_in", "missing_out"):
-            if not e["device_pin"]:
-                raise HTTPError(400, "حدد رقم البصمة للموظف أولًا")
             t = s(b, "time", max_len=5) or r["time"]
             ts = correction_ts(r["date"], hhmm(t, "time"), int(db.get_settings()["day_boundary_hour"]))
             db.x("INSERT INTO punches(pin, ts, source, note, created_by, created_at) VALUES (?,?,?,?,?,?) "
-                 "ON CONFLICT(pin, ts) DO UPDATE SET deleted=0", (e["device_pin"], ts, "manual",
+                 "ON CONFLICT(pin, ts) DO UPDATE SET deleted=0", (attendance.manual_pin(e), ts, "manual",
                                                                   f"طلب تصحيح #{r['id']}: {r['note'] or ''}"[:200], actor(req), db.now_s()))
         else:
             db.x("INSERT INTO attendance_overrides(employee_id, date, status, note, created_by, created_at) VALUES (?,?,?,?,?,?) "
@@ -1404,8 +1405,31 @@ def settings_put(req):
             g["new_pension_schedule"] = sorted(sched)
         db.set_setting("gosi", g)
         changed["gosi"] = g
+    changed.update(_mobile_punch_settings(b))
     db.audit(actor(req), "settings.update", details=changed)
     return {"ok": True}
+
+
+def _mobile_punch_settings(b):
+    """Phone punching: on/off, the café location and the allowed distance. It cannot be on without a location."""
+    keys = ("mobile_punch", "mobile_punch_lat", "mobile_punch_lng", "mobile_punch_radius")
+    if not any(k in b for k in keys):
+        return {}
+    cur = db.get_settings()
+    out = {}
+    for k, lo, hi in (("mobile_punch_lat", -90, 90), ("mobile_punch_lng", -180, 180)):
+        if k in b:
+            out[k] = "" if b[k] in (None, "") else round(num(b, k, lo=lo, hi=hi), 6)
+    if "mobile_punch_radius" in b:
+        out["mobile_punch_radius"] = int(num(b, "mobile_punch_radius", True, lo=20, hi=2000))
+    if "mobile_punch" in b:
+        out["mobile_punch"] = b["mobile_punch"] in (True, 1, "1", "true")
+    merged = dict(cur, **out)
+    if merged["mobile_punch"] and (merged["mobile_punch_lat"] in ("", None) or merged["mobile_punch_lng"] in ("", None)):
+        raise HTTPError(400, "حدد موقع المقهى أولًا عشان تفعّل البصمة من الجوال")
+    for k, v in out.items():
+        db.set_setting(k, v)
+    return out
 
 
 @route("GET", "/api/admin/compliance", "admin")
@@ -1452,7 +1476,7 @@ def compliance_checks():
         if not wk:
             out.append({"level": "info", "article": "", "employee_id": e["id"],
                         "text": f"{e['name_ar']}: ما له جدول أسبوعي، فما راح يُحسب له غياب أو تأخير"})
-        if not e["device_pin"]:
+        if not e["device_pin"] and not attendance.mobile_allowed(e, st):
             out.append({"level": "info", "article": "", "employee_id": e["id"],
                         "text": f"{e['name_ar']}: ما له رقم بصمة، بصماته ما راح تنربط فيه"})
         if not e["iban"]:

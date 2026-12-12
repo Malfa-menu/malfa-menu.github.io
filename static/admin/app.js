@@ -478,7 +478,9 @@
         field("لغة موقع الموظف", select("lang", [["ar", "العربية"], ["en", "English"]], e.lang || "ar")),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "is_saudi", checked: !!e.is_saudi }), "سعودي الجنسية"),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "is_muslim", checked: e.is_muslim !== 0 && e.is_muslim !== false }),
-          "مسلم (تنطبق عليه ساعات رمضان المخفضة، المادة 98)"))),
+          "مسلم (تنطبق عليه ساعات رمضان المخفضة، المادة 98)"),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "mobile_punch", checked: e.mobile_punch !== 0 && e.mobile_punch !== false }),
+          "يقدر يبصم من جواله (لما تكون البصمة من الجوال مفعلة في الإعدادات)"))),
       h("fieldset", null, h("legend", { text: "العقد" }), h("div", { class: "grid" },
         field("تاريخ المباشرة", input("hire_date", e.hire_date, { type: "date", required: true })),
         field("نوع العقد", select("contract_type", [["fixed", "محدد المدة"], ["indefinite", "غير محدد المدة"]], e.contract_type)),
@@ -1007,15 +1009,16 @@
     const done = (msg, res) => { toast(msg); retroNote(res); dlg.close(); route(); };
     const list = h("div");
     if (!r.punches.length) list.appendChild(h("p", { class: "muted", text: "ما فيه بصمات في هذا اليوم." }));
-    for (const p of r.punches) {
+    r.punches.forEach((p, i) => {
       list.appendChild(h("div", { class: "alert-line" }, h("span", { class: "tnum", style: { minWidth: "90px" }, text: time(p) }),
         h("span", { class: "small muted", text: date(p.slice(0, 10)) }),
+        (r.sources || [])[i] === "mobile" ? h("span", { class: "chip info", text: "من الجوال" }) : null,
         h("button", { class: "btn sm ghost danger", style: { marginInlineStart: "auto" }, text: "حذف", onclick: async () => {
           const note = await U.promptBox("حذف البصمة", "سبب الحذف", "", true);
           if (!note) return;
           done("تم حذف البصمة", await api("POST", "/api/admin/punches/delete", { employee_id: e.employee_id, ts: p, note }));
         } })));
-    }
+    });
     const ts = input("ts", `${r.date}T${(r.start || r.date + " 08:30").slice(11, 16) || "08:30"}`, { type: "datetime-local" });
     const note = input("note", "", { placeholder: "مثال: نسي يبصم، أكده المشرف" });
     const exNote = input("exnote", r.note || "", { placeholder: "مثال: موعد مستشفى بعذر" });
@@ -1565,6 +1568,40 @@
   }
 
   // ----------------------------------------------------------- settings
+  // Phone punching: on/off, where the café is, and how far away a punch still counts.
+  function mobilePunchSection(s, chk) {
+    const lat = input("mobile_punch_lat", s.mobile_punch_lat ?? "", { dir: "ltr", inputmode: "decimal", placeholder: "24.7136" });
+    const lng = input("mobile_punch_lng", s.mobile_punch_lng ?? "", { dir: "ltr", inputmode: "decimal", placeholder: "46.5753" });
+    const radius = input("mobile_punch_radius", s.mobile_punch_radius ?? 100, { type: "number", min: 20, max: 2000, step: "10", inputmode: "numeric" });
+    const mapLink = h("a", { target: "_blank", rel: "noopener", text: "شوف الموقع على الخريطة" });
+    const note = h("span", { class: "hint", role: "status" });
+    const syncMap = () => {
+      const ok = lat.value.trim() && lng.value.trim();
+      mapLink.hidden = !ok;
+      if (ok) mapLink.href = `https://www.google.com/maps?q=${encodeURIComponent(lat.value.trim())},${encodeURIComponent(lng.value.trim())}`;
+    };
+    lat.addEventListener("input", syncMap); lng.addEventListener("input", syncMap); syncMap();
+    const here = h("button", { class: "btn sm", type: "button", text: "استخدم موقعي الحالي", onclick: () => {
+      if (!window.isSecureContext || !navigator.geolocation) { note.textContent = "تحديد الموقع يحتاج فتح الداشبورد من رابط https"; return; }
+      here.disabled = true; note.textContent = "نحدد موقعك…";
+      navigator.geolocation.getCurrentPosition((pos) => {
+        lat.value = pos.coords.latitude.toFixed(6); lng.value = pos.coords.longitude.toFixed(6); syncMap();
+        here.disabled = false;
+        note.textContent = `تم تحديد الموقع بدقة ${Math.round(pos.coords.accuracy)} م. اضغط حفظ الإعدادات تحت.`;
+      }, (err) => {
+        here.disabled = false;
+        note.textContent = err.code === 1 ? "اسمح للمتصفح بالوصول لموقعك وحاول مرة ثانية" : "ما قدرنا نحدد موقعك. حاول مرة ثانية";
+      }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    } });
+    return h("section", { class: "section" }, h("div", { class: "group-title", text: "البصمة من الجوال" }), h("div", { class: "grid" },
+      h("div", { class: "field span-all" }, chk("mobile_punch", "اسمح للموظفين يبصمون دخول وخروج من جوالاتهم في موقع الموظفين", s.mobile_punch),
+        h("span", { class: "hint", text: "البصمة تنحسب فقط إذا كان الموظف داخل المسافة اللي تحددها حول المقهى. نقرأ موقعه لحظة البصمة بس، ووقت البصمة من السيرفر مو من جواله. تقدر توقفها لأي موظف من صفحة تعديل بياناته." })),
+      field("خط العرض", lat), field("خط الطول", lng),
+      field("المسافة المسموحة (متر)", radius, "100 متر مناسبة لأغلب المحلات. زدها لو الموظفين يشتكون إن البصمة ترفض وهم داخل المقهى"),
+      h("div", { class: "field span-all" }, h("div", { class: "btn-row" }, here, mapLink), note,
+        h("span", { class: "hint", text: "اضغط الزر وأنت داخل المقهى، أو انسخ الإحداثيات من خرائط قوقل." }))));
+  }
+
   async function pageSettings() {
     S.meta = null;
     const m = await meta();
@@ -1609,6 +1646,7 @@
         field("الحد الأعلى للأجر الخاضع", input("g_base_cap", g.base_cap, { type: "number" }))),
         h("p", { class: "group-note" },
           "النظام الجديد (لمن سُجل أول مرة من 3 يوليو 2024): المعاشات " + g.new_pension_schedule.map(([d, r]) => `${r}% من ${date(d)}`).join("، ") + ". تأكد من النسب في منصة التأمينات قبل كل سنة.")),
+      mobilePunchSection(s, chk),
       h("section", { class: "section" }, h("div", { class: "group-title", text: "جهاز البصمة" }), h("div", { class: "grid" },
         h("div", { class: "field span-all" }, chk("adms_lock_ip", "اربط الجهاز بعنوان الإنترنت اللي اعتمدته", s.adms_lock_ip),
           h("span", { class: "hint", text: "لو وصلت بصمات من عنوان جديد تنتظر موافقتك في صفحة الجهاز بدل ما تنحسب مباشرة" })))),

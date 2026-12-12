@@ -46,6 +46,30 @@ def shift_window(shift, day, settings=None):
     return start, end
 
 
+OPEN_PUNCH_HOURS = 14
+
+
+def app_pin(emp):
+    """Punches made on the employee site (phone) or added by hand for someone without a device number."""
+    return f"app-{emp['id']}"
+
+
+def punch_pins(emp):
+    pins = [app_pin(emp)]
+    if emp.get("device_pin"):
+        pins.insert(0, str(emp["device_pin"]))
+    return pins
+
+
+def manual_pin(emp):
+    return str(emp["device_pin"]) if emp.get("device_pin") else app_pin(emp)
+
+
+def mobile_allowed(emp, settings=None):
+    s = settings or db.get_settings()
+    return bool(s.get("mobile_punch")) and bool(emp.get("mobile_punch", 1)) and emp.get("status", "active") == "active"
+
+
 def week_of(emp):
     try:
         return json.loads(emp.get("default_week") or "{}")
@@ -77,18 +101,34 @@ class Context:
                        f"AND end_date >= ? AND start_date <= ?", (*ids, s, e)):
             for day in labor.daterange(lv["start_date"], lv["end_date"]):
                 self.leaves[(lv["employee_id"], day.isoformat())] = lv
-        pins = [str(x["device_pin"]) for x in self.employees if x.get("device_pin")]
+        pins = [p for x in self.employees for p in punch_pins(x)]
         self.punches = {}
+        self.sources = {}
         if pins:
             pm = ",".join("?" * len(pins))
             lo = datetime.combine(self.start, datetime.min.time()) + timedelta(hours=self.boundary)
             hi = datetime.combine(self.end + timedelta(days=1), datetime.min.time()) + timedelta(hours=self.boundary)
             # Device approval is enforced when punches arrive; punches awaiting review (new device IP) are left out.
-            for p in db.q(f"SELECT pin, ts FROM punches WHERE deleted=0 AND review=0 AND pin IN ({pm}) AND ts >= ? AND ts < ? "
+            for p in db.q(f"SELECT pin, ts, source FROM punches WHERE deleted=0 AND review=0 AND pin IN ({pm}) AND ts >= ? AND ts < ? "
                           f"ORDER BY ts", (*pins, lo.strftime(FMT), hi.strftime(FMT))):
                 ts = datetime.strptime(p["ts"], FMT)
                 bday = (ts - timedelta(hours=self.boundary)).date()
                 self.punches.setdefault((p["pin"], bday.isoformat()), []).append(ts)
+                self.sources[(p["pin"], p["ts"])] = p["source"]
+
+    def stamps(self, emp, iso):
+        """All punches of one working day: from the fingerprint device, the phone, and manual entries."""
+        out = []
+        for pin in punch_pins(emp):
+            out += self.punches.get((pin, iso), [])
+        return sorted(out)
+
+    def source_of(self, emp, ts):
+        key = ts.strftime(FMT)
+        for pin in punch_pins(emp):
+            if (pin, key) in self.sources:
+                return self.sources[(pin, key)]
+        return None
 
     def scheduled(self, emp, day):
         """Returns (shift or None, source, is_cover). source: roster | default | none (no schedule at all)."""
@@ -127,7 +167,7 @@ def compute_day(ctx, emp, day, now=None):
     s = ctx.settings
     iso = day.isoformat()
     rec = {"date": iso, "weekday": day.weekday(), "status": "", "shift_id": None, "shift_name": None,
-           "start": None, "end": None, "in": None, "out": None, "punches": [], "late": 0, "early": 0,
+           "start": None, "end": None, "in": None, "out": None, "punches": [], "sources": [], "late": 0, "early": 0,
            "worked": 0, "ot": 0, "ot_kind": None, "sched_min": 0, "excess": 0, "on_shift": 0, "cover": False,
            "leave_type": None, "holiday": None, "flags": [], "note": None}
     if day < labor.d(emp["hire_date"]) or (emp.get("end_date") and day > labor.d(emp["end_date"])):
@@ -137,13 +177,16 @@ def compute_day(ctx, emp, day, now=None):
         rec["status"] = "untracked"
         return rec
     shift, src, cover = ctx.scheduled(emp, day)
-    stamps = _dedupe(ctx.punches.get((str(emp.get("device_pin") or ""), iso), []))
+    stamps = _dedupe(ctx.stamps(emp, iso))
     rec["punches"] = [t.strftime(FMT) for t in stamps]
+    rec["sources"] = [ctx.source_of(emp, t) for t in stamps]
     pairs, complete = _pairs(stamps)
     worked = sum(_mins(a, b) for a, b in pairs)
     rec["worked"] = worked
     if stamps and not complete:
         rec["flags"].append("missing_punch")
+    # On a day without a shift (rest day, holiday cover) an open punch from the last few hours is still running.
+    still_open = bool(stamps) and not complete and timedelta(0) <= now - stamps[-1] < timedelta(hours=OPEN_PUNCH_HOURS)
     if stamps:
         rec["in"] = stamps[0].strftime(FMT)
         if complete:
@@ -159,6 +202,8 @@ def compute_day(ctx, emp, day, now=None):
     if ov:
         rec["note"] = ov.get("note")
 
+    if still_open and not shift and "missing_punch" in rec["flags"]:
+        rec["flags"].remove("missing_punch")
     if holiday:
         rec["holiday"] = holiday
         if stamps:

@@ -2,6 +2,7 @@
 import json
 import mimetypes
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -242,6 +243,13 @@ class Handler(BaseHTTPRequestHandler):
                    {"Cache-Control": "no-store"}, req.set_cookies)
 
     def static(self, path):
+        if path in ("/", "/index.html", "/admin", "/admin/"):
+            # Phone location (punching from the employee site) only works on https. When the host's proxy says the page
+            # came over plain http, send the browser to the https address. Device traffic (/iclock) is never redirected.
+            host = self.headers.get("Host") or ""
+            if (self.headers.get("X-Forwarded-Proto") or "").lower() == "http" and re.fullmatch(r"[A-Za-z0-9.\-]+(:\d+)?", host) \
+                    and not host.split(":")[0] in ("localhost", "127.0.0.1"):
+                return self._send(302, "", "text/plain", {"Location": f"https://{host.split(':')[0]}{path}", "Cache-Control": "no-store"})
         if path in ("/", "/index.html"):
             rel = "portal/index.html"
         elif path in ("/admin", "/admin/"):

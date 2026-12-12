@@ -558,3 +558,101 @@ class T5Wsgi(unittest.TestCase):
         self.assertTrue(st.startswith("403"))   # no CSRF header
         st, _, data = call("GET", "/api/admin/dashboard")
         self.assertTrue(st.startswith("401"))
+
+
+class T6MobilePunch(Base):
+    """Punching from the phone: off by default, only inside the circle around the café, merged with device punches."""
+    CAFE = (24.737500, 46.575000)
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+
+    def portal(self, emp_no, pin):
+        c = Client(f"http://127.0.0.1:{self.port}")
+        st, d = c.call("POST", "/api/portal/login", {"login": emp_no, "pin": pin})
+        self.assertEqual(st, 200, d)
+        st, d = c.call("POST", "/api/portal/pin", {"current": pin, "new": "246813"})
+        self.assertEqual(st, 200, d)
+        return c
+
+    def test_mobile_punch(self):
+        st, e = self.admin.call("POST", "/api/admin/employees", {
+            "emp_no": "7701", "name_ar": "موظف جوال", "hire_date": "2026-01-01", "basic": 3000,
+            "default_week": {"0": 1, "1": 1, "2": 1, "3": 1, "5": 1, "6": 1}})
+        self.assertEqual(st, 200, e)
+        c = self.portal("7701", e["pin"])
+        here = {"lat": self.CAFE[0] + 0.0003, "lng": self.CAFE[1], "accuracy": 15}   # about 33 m from the café
+        st, d = c.call("GET", "/api/portal/home")
+        self.assertFalse(d["mobile_punch"]["enabled"])
+        st, d = c.call("POST", "/api/portal/punch", here)
+        self.assertEqual(st, 403, d)
+        # Cannot switch it on without a location.
+        st, d = self.admin.call("PUT", "/api/admin/settings", {"mobile_punch": True, "mobile_punch_lat": "", "mobile_punch_lng": ""})
+        self.assertEqual(st, 400, d)
+        st, d = self.admin.call("PUT", "/api/admin/settings", {"mobile_punch": True, "mobile_punch_lat": str(self.CAFE[0]),
+                                                                "mobile_punch_lng": str(self.CAFE[1]), "mobile_punch_radius": "100"})
+        self.assertEqual(st, 200, d)
+        st, d = c.call("GET", "/api/portal/home")
+        self.assertEqual(d["mobile_punch"], {"enabled": True, "next": "in", "radius": 100, "last": None})
+        # 1.1 km away: refused, and the attempt is logged.
+        st, d = c.call("POST", "/api/portal/punch", {"lat": self.CAFE[0] + 0.01, "lng": self.CAFE[1], "accuracy": 10})
+        self.assertEqual(st, 400, d)
+        self.assertIn("1112", d["error"])
+        self.assertTrue(db.q1("SELECT id FROM audit_log WHERE action='portal.punch_refused'"))
+        # Too vague a reading.
+        st, d = c.call("POST", "/api/portal/punch", dict(here, accuracy=900))
+        self.assertEqual(st, 400, d)
+        st, d = c.call("POST", "/api/portal/punch", here)
+        self.assertEqual(st, 200, d)
+        self.assertEqual((d["kind"], d["ts"]), ("in", "2026-11-25 12:00:00"))
+        row = db.q1("SELECT * FROM punches WHERE pin=?", (f"app-{e['id']}",))
+        self.assertEqual(row["source"], "mobile")
+        st, d = c.call("POST", "/api/portal/punch", here)
+        self.assertEqual(st, 429, d)    # one a minute
+        st, d = c.call("GET", "/api/portal/home")
+        self.assertEqual(d["mobile_punch"]["next"], "out")
+        self.assertEqual(d["today"]["punches"], ["2026-11-25 12:00:00"])
+        self.assertEqual(d["today"]["sources"], ["mobile"])
+        # The dashboard sees it, and a later device number does not lose it; device punches merge in.
+        self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"device_pin": "771"})
+        db.x("INSERT INTO punches(pin, ts, source, created_at) VALUES ('771', '2026-11-24 08:31:00', 'adms', '2026-11-24 08:31:00')")
+        db.x("INSERT INTO punches(pin, ts, source, note, created_at) VALUES (?, '2026-11-24 16:02:00', 'mobile', 'x', '2026-11-24 16:02:00')",
+             (f"app-{e['id']}",))
+        st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-24&end=2026-11-25&employee_id={e['id']}")
+        days = {x["date"]: x for x in d["employees"][0]["days"]}
+        self.assertEqual(days["2026-11-24"]["punches"], ["2026-11-24 08:31:00", "2026-11-24 16:02:00"])
+        self.assertEqual(days["2026-11-24"]["sources"], ["adms", "mobile"])
+        self.assertEqual(days["2026-11-24"]["status"], "present")
+        self.assertEqual(days["2026-11-25"]["sources"], ["mobile"])
+        # The admin can delete a phone punch like any other.
+        st, d = self.admin.call("POST", "/api/admin/punches/delete", {"employee_id": e["id"], "ts": "2026-11-24 16:02:00", "note": "test"})
+        self.assertEqual(st, 200, d)
+        # Not listed as an unknown device number.
+        from malfa_hr import api_admin
+        self.assertFalse([u for u in api_admin.unmapped_pins(30) if u["pin"].startswith("app-")])
+        # Switched off for this employee only.
+        self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"mobile_punch": False})
+        st, d = c.call("POST", "/api/portal/punch", here)
+        self.assertEqual(st, 403, d)
+        self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"mobile_punch": True})
+        # Switched off for everyone.
+        self.admin.call("PUT", "/api/admin/settings", {"mobile_punch": False})
+        st, d = c.call("GET", "/api/portal/home")
+        self.assertFalse(d["mobile_punch"]["enabled"])
+
+    def test_https_redirect_for_pages(self):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/", headers={"X-Forwarded-Proto": "http", "Host": "malfa.example.com"})
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        op = urllib.request.build_opener(NoRedirect)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            op.open(r)
+        self.assertEqual(cm.exception.code, 302)
+        self.assertEqual(cm.exception.headers["Location"], "https://malfa.example.com/")
+        # No header, or https: served as usual. Device traffic is never redirected.
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/") as resp:
+            self.assertEqual(resp.status, 200)
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/admin", headers={"X-Forwarded-Proto": "https"})
+        with urllib.request.urlopen(r) as resp:
+            self.assertEqual(resp.status, 200)

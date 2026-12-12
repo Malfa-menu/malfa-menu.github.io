@@ -84,8 +84,8 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
     n_emp = len(employed)
     missing = cdays - n_emp
     sm = attendance.summarize(employed)
-    no_pin = not emp.get("device_pin")
     any_punch = any(r["punches"] for r in employed)
+    no_pin = not emp.get("device_pin") and not attendance.mobile_allowed(emp, settings) and not any_punch
     tracked = [r for r in employed if r["status"] != "untracked"]
 
     absent_days = sm["absent"]
