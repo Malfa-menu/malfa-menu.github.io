@@ -61,6 +61,26 @@
     alert: ["M12 3.5 21.5 20h-19z", "M12 10v4.5", "M12 17.5h.01"],
     cup: ["M5.5 10h10v4.2a4.3 4.3 0 0 1-4.3 4.3H9.8a4.3 4.3 0 0 1-4.3-4.3z", "M15.5 11h1.2a2.1 2.1 0 0 1 0 4.2h-1.4", "M8.8 4.5c-.9 1.1.9 1.8 0 3", "M12 4c-.9 1.1.9 1.8 0 3"],
   };
+  // Malfa's own logo, taken as-is from the brand pack (vector paths, never redrawn). Colour comes from CSS (currentColor).
+  const BRAND = {
+    symbol: { vb: "0 0 94.656 94.656", d: "M 47.477 23.887 L 23.59 23.887 L 23.59 18.938 C 23.59 8.477 32.066 0.0 42.527 0.0 L 47.477 0.0 Z M 47.477 23.887 M 47.477 47.477 L 23.59 47.477 L 23.59 42.527 C 23.59 32.066 32.066 23.59 42.527 23.59 L 47.477 23.59 Z M 47.477 47.477 M 23.887 47.477 L 0.0 47.477 L 0.0 42.527 C 0.0 32.066 8.477 23.59 18.938 23.59 L 23.887 23.59 Z M 23.887 47.477 M 47.18 70.77 L 71.066 70.77 L 71.066 75.719 C 71.066 86.176 62.59 94.656 52.129 94.656 L 47.18 94.656 Z M 47.18 70.77 M 47.18 47.18 L 71.066 47.18 L 71.066 52.129 C 71.066 62.586 62.59 71.066 52.129 71.066 L 47.18 71.066 Z M 47.18 47.18 M 70.77 47.18 L 94.656 47.18 L 94.656 52.129 C 94.656 62.586 86.18 71.066 75.719 71.066 L 70.77 71.066 Z M 70.77 47.18" },
+    wordmark: { vb: "0 0 526.0 215.551", d: "M 480.555 135.102 L 480.555 105.586 L 510.066 105.586 C 495.051 108.242 483.211 120.082 480.555 135.102 M 303.48 149.855 L 273.969 149.855 C 288.984 147.199 300.824 135.359 303.48 120.344 Z M 516.465 59.566 C 496.316 59.566 479.98 75.902 479.98 96.051 L 479.98 105.016 L 471.016 105.016 C 450.867 105.016 434.535 121.348 434.535 141.496 L 434.535 150.746 C 417.688 150.746 404.031 137.09 404.031 120.242 L 404.031 0.0 L 383.312 0.0 L 383.312 120.242 C 383.312 137.09 369.652 150.746 352.805 150.746 L 338.996 150.746 C 347.824 140.797 353.098 127.617 352.793 113.199 C 352.188 84.676 329.441 61.145 300.949 59.645 C 269.328 57.98 243.164 83.129 243.164 114.387 C 243.164 128.344 248.387 141.07 256.973 150.746 L 220.145 150.746 L 220.145 89.781 L 210.332 89.781 C 184.281 89.781 163.164 110.898 163.164 136.945 L 163.164 150.746 L 81.684 150.746 C 48.016 150.746 20.719 123.453 20.719 89.781 L 0.0 89.781 L 0.0 122.027 C 0.0 173.68 41.871 215.551 93.52 215.551 L 183.887 215.551 L 183.887 152.742 L 199.426 152.742 L 199.426 215.551 L 526.0 215.551 L 526.0 59.566 Z M 516.465 59.566 M 113.469 48.742 L 113.469 107.773 L 54.438 107.773 C 84.477 102.457 108.152 78.781 113.469 48.742 M 303.48 61.312 L 281.348 39.18 L 303.48 17.047 L 325.613 39.18 Z M 303.48 61.312" },
+  };
+  function brandSvg(kind, cls, label) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", BRAND[kind].vb);
+    svg.setAttribute("class", cls || "brand-" + kind);
+    svg.setAttribute("fill", "currentColor");
+    if (label) { svg.setAttribute("role", "img"); svg.setAttribute("aria-label", label); } else svg.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS(ns, "path"); p.setAttribute("d", BRAND[kind].d); svg.appendChild(p);
+    return svg;
+  }
+  const mark = (cls, label) => brandSvg("symbol", cls, label);
+  const wordmark = (cls, label) => brandSvg("wordmark", cls, label);
+  // The app icon: the orange symbol on charcoal.
+  const appIcon = (extra) => h("div", Object.assign({ class: "appicon" }, extra || {}), mark("appicon-mark"));
+
   function icon(name, cls) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
@@ -279,6 +299,6 @@
   function isoToday() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
   function addDays(iso, k) { const d = parseD(iso); d.setDate(d.getDate() + k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 
-  window.MalfaUI = { h, add, clear, api, ApiError, toast, modal, alertBox, confirmBox, promptBox, icon, tile, chev, filePicker, waLink, printNode, cardify, field, input, select, formData, fileToB64,
+  window.MalfaUI = { mark, wordmark, appIcon, h, add, clear, api, ApiError, toast, modal, alertBox, confirmBox, promptBox, icon, tile, chev, filePicker, waLink, printNode, cardify, field, input, select, formData, fileToB64,
     money, n, date, dayName, dayShort, time, hm, parseD, isoToday, addDays, onAuthError: null };
 })();

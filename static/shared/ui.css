@@ -1,47 +1,54 @@
 /* Malfa HR — iOS-style design system (light + dark, follows the device setting) */
 :root {
   color-scheme: light dark;
-  --bg: #F2F2F7;
+  /* Malfa brand (brand guide v2): orange, charcoal, cyan. Cyan is digital-only and only ever sits on charcoal or black. */
+  --brand: #F15A24;          /* fills: buttons, switches, the symbol */
+  --charcoal: #282828;
+  --cyan: #00FFFF;
+  --on-brand: #141414;       /* text on orange: 5.2:1 */
+  --bg: #F3F3F2;
   --card: #FFFFFF;
   --elev: #FFFFFF;
-  --label: #000000;
-  --label-2: rgba(60, 60, 67, .6);
-  --label-3: rgba(60, 60, 67, .3);
-  --sep: rgba(60, 60, 67, .22);
-  --fill: rgba(120, 120, 128, .12);
-  --fill-2: rgba(120, 120, 128, .2);
-  --fill-3: rgba(118, 118, 128, .24);
-  --bar: rgba(249, 249, 249, .82);
-  --tint: #007AFF;
-  --tint-soft: rgba(0, 122, 255, .12);
-  --green: #34C759;  --green-soft: rgba(52, 199, 89, .15);
-  --orange: #FF9500; --orange-soft: rgba(255, 149, 0, .15);
-  --red: #FF3B30;    --red-soft: rgba(255, 59, 48, .12);
-  --blue: #007AFF;   --blue-soft: rgba(0, 122, 255, .12);
-  --indigo: #5856D6; --teal: #30B0C7; --purple: #AF52DE; --pink: #FF2D55; --gray: #8E8E93; --mint: #00C7BE;
-  --brown: #A2845E;  --brown-soft: rgba(162, 132, 94, .16);
-  /* text-on-tint colors with ≥4.5:1 contrast (Apple's accessible variants) */
-  --green-text: #248A3D; --orange-text: #C93400; --red-text: #D70015; --blue-text: #0040DD; --brown-text: #7F6545;
+  --label: #282828;
+  --label-2: rgba(40, 40, 40, .64);
+  --label-3: rgba(40, 40, 40, .34);
+  --sep: rgba(40, 40, 40, .14);
+  --fill: rgba(40, 40, 40, .06);
+  --fill-2: rgba(40, 40, 40, .1);
+  --fill-3: rgba(40, 40, 40, .16);
+  --bar: rgba(243, 243, 242, .84);
+  --tint: #C2461A;           /* orange for text and links on white: 4.9:1 */
+  --tint-soft: rgba(241, 90, 36, .12);
+  --green: #1E9E52;  --green-soft: rgba(30, 158, 82, .13);
+  --orange: #F15A24; --orange-soft: rgba(241, 90, 36, .13);
+  --red: #E0352B;    --red-soft: rgba(224, 53, 43, .11);
+  --blue: #2D6BE0;   --blue-soft: rgba(45, 107, 224, .12);
+  --indigo: #4B4FC4; --teal: #2A9FB3; --purple: #9A55C9; --pink: #E8355A; --gray: #7C7C80; --mint: #12A99F;
+  --brown: #8F7350;  --brown-soft: rgba(143, 115, 80, .15);
+  /* text-on-tint colors with ≥4.5:1 contrast */
+  --green-text: #1B7A41; --orange-text: #B23F14; --red-text: #C2261D; --blue-text: #2152B5; --brown-text: #6E5638;
   --r: 12px;
   --r-lg: 16px;
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Arabic", "Segoe UI", "Noto Sans Arabic", Roboto, Tahoma, sans-serif;
+  /* Brand type is PingAR+LT (licensed, not on the web here); these are the same families as the menu site. */
+  --font: "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Arabic", "Segoe UI", Tahoma, sans-serif;
+  --font-display: "Noto Kufi Arabic", "IBM Plex Sans Arabic", -apple-system, "Segoe UI", Tahoma, sans-serif;
   --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 28px -12px rgba(0, 0, 0, .18);
   --ease: cubic-bezier(.32, .72, 0, 1);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #000000; --card: #1C1C1E; --elev: #2C2C2E; --label: #FFFFFF;
-    --label-2: rgba(235, 235, 245, .6); --label-3: rgba(235, 235, 245, .3); --sep: rgba(84, 84, 88, .6);
-    --fill: rgba(118, 118, 128, .24); --fill-2: rgba(118, 118, 128, .32); --fill-3: rgba(118, 118, 128, .36);
-    --bar: rgba(22, 22, 24, .78);
-    --tint: #0A84FF; --tint-soft: rgba(10, 132, 255, .2);
-    --green: #30D158; --green-soft: rgba(48, 209, 88, .2);
-    --orange: #FF9F0A; --orange-soft: rgba(255, 159, 10, .2);
-    --red: #FF453A; --red-soft: rgba(255, 69, 58, .2);
-    --blue: #0A84FF; --blue-soft: rgba(10, 132, 255, .2);
-    --indigo: #5E5CE6; --teal: #40C8E0; --purple: #BF5AF2; --pink: #FF375F; --gray: #98989D; --mint: #63E6E2;
-    --brown: #AC8E68; --brown-soft: rgba(172, 142, 104, .22);
-    --green-text: #30D158; --orange-text: #FF9F0A; --red-text: #FF6961; --blue-text: #409CFF; --brown-text: #C4A584;
+    --bg: #1A1A1A; --card: #282828; --elev: #333333; --label: #FFFFFF;
+    --label-2: rgba(255, 255, 255, .64); --label-3: rgba(255, 255, 255, .32); --sep: rgba(255, 255, 255, .13);
+    --fill: rgba(255, 255, 255, .07); --fill-2: rgba(255, 255, 255, .11); --fill-3: rgba(255, 255, 255, .17);
+    --bar: rgba(26, 26, 26, .84);
+    --tint: #00FFFF; --tint-soft: rgba(0, 255, 255, .13);   /* cyan on charcoal, as the brand guide allows */
+    --green: #34C77B; --green-soft: rgba(52, 199, 123, .18);
+    --orange: #F15A24; --orange-soft: rgba(241, 90, 36, .2);
+    --red: #FF5A4F; --red-soft: rgba(255, 90, 79, .18);
+    --blue: #5B92FF; --blue-soft: rgba(91, 146, 255, .18);
+    --indigo: #7A7DF0; --teal: #4CC3D6; --purple: #C084F0; --pink: #FF5C7C; --gray: #9A9AA0; --mint: #4FD8CF;
+    --brown: #B79A72; --brown-soft: rgba(183, 154, 114, .2);
+    --green-text: #4FD68E; --orange-text: #FF8A5C; --red-text: #FF7A70; --blue-text: #7EA9FF; --brown-text: #CDB38E;
     --shadow: 0 0 0 .5px rgba(255, 255, 255, .06);
   }
 }
@@ -52,7 +59,7 @@ body { margin: 0; font-family: var(--font); font-size: 15px; line-height: 1.45; 
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--tint); text-decoration: none; }
 h1, h2, h3 { margin: 0; line-height: 1.2; }
-h1 { font-size: 34px; font-weight: 700; letter-spacing: -.02em; }
+h1 { font-family: var(--font-display); font-size: 32px; font-weight: 700; letter-spacing: 0; }
 h2 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
 h3 { font-size: 17px; font-weight: 600; }
 .num { font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
@@ -79,7 +86,7 @@ h3 { font-size: 17px; font-weight: 600; }
   white-space: nowrap; min-height: 38px; transition: opacity .15s, transform .1s; }
 .btn:hover { opacity: .85; }
 .btn:active { transform: scale(.97); opacity: .7; }
-.btn.primary { background: var(--tint); color: #fff; }
+.btn.primary { background: var(--brand); color: var(--on-brand); }
 .btn.danger { background: var(--red-soft); color: var(--red); }
 .btn.danger.solid { background: var(--red); color: #fff; }
 .btn.ghost { background: transparent; padding-inline: 8px; }
@@ -116,7 +123,7 @@ input[type=checkbox] { -webkit-appearance: none; appearance: none; width: 51px; 
   position: relative; cursor: pointer; flex: none; margin: 0; transition: background .2s; }
 input[type=checkbox]::before { content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 27px; height: 27px; border-radius: 50%;
   background: #fff; box-shadow: 0 3px 8px rgba(0, 0, 0, .15), 0 1px 1px rgba(0, 0, 0, .16); transition: inset-inline-start .22s var(--ease); }
-input[type=checkbox]:checked { background: var(--green); }
+input[type=checkbox]:checked { background: var(--brand); }
 input[type=checkbox]:checked::before { inset-inline-start: 22px; }
 .check { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-size: 15px; }
 .check input { order: 2; }
@@ -250,9 +257,15 @@ dialog.alert .a-btns .danger { color: var(--red); }
   border-radius: 7px; word-break: break-all; direction: ltr; display: inline-block; }
 ol.steps { padding-inline-start: 20px; margin: 8px 0; }
 ol.steps li { margin-bottom: 8px; }
-.appicon { width: 76px; height: 76px; border-radius: 18px; display: grid; place-items: center; color: #fff; font-size: 34px; font-weight: 700;
-  background: linear-gradient(160deg, #B9926A, #6F4E37); box-shadow: 0 8px 24px -8px rgba(111, 78, 55, .6); }
-.appicon .ico { width: 58%; height: 58%; stroke-width: 1.9; }
+.appicon { width: 76px; height: 76px; border-radius: 18px; display: grid; place-items: center; color: var(--brand); font-size: 34px; font-weight: 700;
+  background: var(--charcoal); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .08); }
+.appicon .ico { width: 54%; height: 54%; stroke-width: 1.9; }
+.appicon .appicon-mark { width: 52%; height: 52%; }
+
+/* Salwa Palace (At-Turaif) line drawing from the Malfa pattern file; takes the colour of the element */
+.salwa { background-color: currentColor; pointer-events: none; aspect-ratio: 1800 / 682;
+  -webkit-mask: url(/static/shared/brand/salwa.png) center bottom / contain no-repeat; mask: url(/static/shared/brand/salwa.png) center bottom / contain no-repeat; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* phones: tables become stacked cards (each cell shows its column name) */
 @media (max-width: 760px) {

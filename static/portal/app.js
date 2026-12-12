@@ -135,7 +135,7 @@
   // ---------------------------------------------------------------- login
   function loginShell(...kids) {
     const langBtn = h("button", { class: "btn sm langbtn", type: "button", text: t("switch_to"), onclick: () => setLang(lang === "en" ? "ar" : "en") });
-    clear(root).appendChild(h("div", { class: "login-p" }, langBtn, h("div", { class: "box" }, kids)));
+    clear(root).appendChild(h("div", { class: "login-p" }, h("div", { class: "salwa", "aria-hidden": "true" }), langBtn, h("div", { class: "box" }, kids)));
   }
   function renderLogin() {
     const id = input("login", "", { autocomplete: "username", inputmode: "numeric", dir: "ltr", placeholder: t("id_ph"), required: true });
@@ -152,7 +152,8 @@
         boot();
       } catch (e) { err.textContent = errText(e.message); btn.disabled = false; }
     });
-    loginShell(h("div", { class: "appicon" }, icon("cup")), h("h1", { text: lang === "en" ? "Malfa" : "ملفى" }),
+    loginShell(h("h1", { class: "sr-only", text: lang === "en" ? "Malfa staff portal" : "ملفى: بوابة الموظفين" }),
+      h("img", { class: "login-logo", src: "/static/shared/brand/malfa-logo-primary-white.svg", alt: "ملفى Coffee House Samhaniya" }),
       h("p", { class: "lead-text", text: t("staff") }), form);
     id.focus();
   }
@@ -238,6 +239,7 @@
     const tab = { payslips: "account", documents: "account", more: "account" }[parts[0]] || parts[0] || "home";
     tabEl.querySelectorAll("a").forEach((a, i) => { if (TABS[i][0] === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
     clear(navLead);
+    if (tab === "home") navLead.appendChild(U.mark("nav-mark", "ملفى"));
     if (!mainEl.firstChild) mainEl.appendChild(h("div", { class: "loading" }));
     mainEl.style.opacity = ".55";
     try {
@@ -287,7 +289,7 @@
       }
       pill = h("span", { class: "pill" }, h("span", { class: "dot" }), live || t("st_" + key), r && r.late ? SEP() + t("late_by", hm(r.late)) : "");
     } else { g = "g-purple"; big = t("no_shift"); sub = t("enjoy"); }
-    const widget = h("section", { class: "widget " + g },
+    const widget = h("section", { class: "widget " + g }, h("div", { class: "salwa", "aria-hidden": "true" }),
       h("div", { class: "lbl" }, h("span", { text: t("today_shift") }), h("span", { text: U.dayName(d.date, true) })),
       h("div", { class: "time", text: big }), h("div", { class: "sub", text: sub }), pill,
       r && r.in ? h("div", { class: "punches" },
@@ -601,7 +603,8 @@
       gap(22),
       h("div", { class: "list" }, row({ cls: "danger", onclick: async () => {
         await api("POST", "/api/portal/logout").catch(() => {}); S.me = null; renderLogin();
-      } }, h("span", { text: t("logout") }))));
+      } }, h("span", { text: t("logout") }))),
+      h("div", { class: "brand-foot" }, h("div", { class: "salwa", "aria-hidden": "true" }), U.wordmark("brand-wordmark", "ملفى")));
   }
   function renderPrivacyInfo() {
     const body = h("div", null, h("p", { class: "small", text: lang === "en"
@@ -667,7 +670,7 @@
       h("div", { class: "btn-row no-print", style: { justifyContent: "flex-end", margin: "4px 0 14px" } },
         h("button", { class: "btn sm", text: t("print"), onclick: () => window.print() })),
       h("section", { class: "slip-top" },
-        h("div", { class: "co" }, h("span", { class: "appicon" }, icon("cup")), h("span", { text: pick(d.company_ar, d.company_en) })),
+        h("div", { class: "co" }, h("span", { class: "appicon" }, U.mark("appicon-mark")), h("span", { text: pick(d.company_ar, d.company_en) })),
         h("div", { class: "small", style: { marginTop: "12px", fontWeight: 600 }, text: monthTitle(d.run) }),
         h("div", { class: "muted small", style: { marginTop: "4px" }, text: t("net") }),
         h("div", { class: "net num", text: money(l.net) }), h("div", { class: "muted small", text: t("sar") }),

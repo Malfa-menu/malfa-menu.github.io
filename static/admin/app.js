@@ -75,9 +75,9 @@
       navEl.appendChild(h("a", { href, "data-badge": badge || null }, tile(ic, color), h("span", { class: "lbl", text: label })));
     }
     sideEl = h("aside", { class: "side" },
-      h("div", { class: "brand" }, h("div", { class: "appicon" }, icon("cup")), h("div", null, h("b", { text: "ملفى" }),
-        h("span", { text: isSup() ? "حساب مشرف" : "الموارد البشرية" }))),
+      h("div", { class: "brand" }, U.wordmark("brand-word", "ملفى"), h("span", { class: "brand-sub", text: isSup() ? "حساب مشرف" : "الموارد البشرية" })),
       navEl,
+      h("div", { class: "salwa", "aria-hidden": "true" }),
       h("div", { class: "side-foot" }, h("span", { text: S.me.name || S.me.username }),
         h("button", { class: "btn sm", onclick: logout, text: "خروج" })));
     mainEl = h("main", { id: "main", tabindex: "-1" });
@@ -175,8 +175,8 @@
 
   // -------------------------------------------------------------- login
   function loginBox(title, sub, form) {
-    clear(root).appendChild(h("div", { class: "login" }, h("div", { class: "login-box" },
-      h("div", { class: "appicon" }, icon("cup")), h("h1", { text: title }), h("p", { text: sub }), form)));
+    clear(root).appendChild(h("div", { class: "login" }, h("div", { class: "salwa", "aria-hidden": "true" }), h("div", { class: "login-box" },
+      h("h1", null, U.wordmark("login-word", title)), h("p", { text: sub }), form)));
   }
   function renderLogin(msg) {
     const user = input("username", "", { autocomplete: "username", required: true, dir: "ltr", placeholder: "admin" });
