@@ -1,0 +1,22 @@
+[bridge]
+# عنوان نظام HR (نفس رابط الداشبورد بدون /admin)
+server_url = https://hr.example.com
+
+# انسخه من الداشبورد: صفحة "جهاز البصمة" > "برنامج الجسر"
+token = paste-the-token-here
+
+# عنوان جهاز البصمة على شبكة المقهى (تلقاه في الجهاز: القائمة > COMM > Ethernet)
+device_ip = 192.168.1.201
+device_port = 4370
+
+# كلمة مرور الاتصال في الجهاز (Comm Key). غالبًا 0
+device_password = 0
+
+# كل كم دقيقة يسحب البصمات
+interval_minutes = 5
+
+# بعض الأجهزة القديمة تحتاج UDP
+force_udp = false
+
+# كم يوم يرجع يرسلها احتياطًا كل مرة (السيرفر يتجاهل المكرر)
+resend_days = 3

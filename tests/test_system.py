@@ -1,0 +1,560 @@
+"""End-to-end tests: python3 -m unittest discover -s tests -v"""
+import base64
+import json
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+import http.cookiejar
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = tempfile.mkdtemp(prefix="mhr-test-")
+os.environ["MALFA_DATA_DIR"] = DATA
+os.environ["MALFA_NOW"] = "2026-11-25 12:00:00"   # a Wednesday
+os.environ["MALFA_QUIET"] = "1"
+sys.path.insert(0, ROOT)
+
+from malfa_hr import adms, attendance, db, importers, labor, payroll, security  # noqa: E402
+
+db.init()
+db.set_setting("tracking_start", "2026-01-01")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+        self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def call(self, method, path, body=None, csrf=True, raw=False, headers=None):
+        h = {"Content-Type": "application/json"}
+        if csrf:
+            h["X-Requested-With"] = "malfa"
+        h.update(headers or {})
+        data = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else None)
+        r = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        try:
+            with self.op.open(r) as resp:
+                b = resp.read()
+                return resp.status, (b.decode() if raw else json.loads(b or b"{}"))
+        except urllib.error.HTTPError as e:
+            b = e.read()
+            try:
+                return e.code, (b.decode() if raw else json.loads(b or b"{}"))
+            except ValueError:
+                return e.code, b.decode()
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+        cls.port, cls.adms_port = free_port(), free_port()
+        env = dict(os.environ, MALFA_ADMIN_PASSWORD="TestPassword-123")
+        cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "run.py"), "--host", "127.0.0.1",
+                                     "--port", str(cls.port), "--adms-port", str(cls.adms_port)], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/", timeout=0.5)
+                break
+            except Exception:
+                time.sleep(0.1)
+        cls.admin = Client(f"http://127.0.0.1:{cls.port}")
+        st, d = cls.admin.call("POST", "/api/admin/login", {"username": "admin", "password": "TestPassword-123"})
+        assert st == 200 and d["must_change"], d
+        st, d = cls.admin.call("POST", "/api/admin/password", {"current": "TestPassword-123", "new": "NewPassword-456"})
+        assert st == 200, d
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(5)
+
+
+def tearDownModule():
+    shutil.rmtree(DATA, ignore_errors=True)
+
+
+class T1Rules(unittest.TestCase):
+    def test_eos(self):
+        r = labor.eos_award(6000, "2020-01-01", "2026-12-31", "contract_end")
+        self.assertAlmostEqual(r["years"], 7.0, places=1)
+        self.assertAlmostEqual(r["award"], 6000 * 0.5 * 5 + 6000 * 2, delta=40)
+        self.assertEqual(labor.eos_award(6000, "2025-01-01", "2026-06-30", "resignation")["award"], 0)
+        r3 = labor.eos_award(6000, "2022-01-01", "2025-12-31", "resignation")
+        self.assertAlmostEqual(r3["award"], 6000 * 0.5 * 4 / 3, delta=20)
+        self.assertEqual(labor.eos_award(6000, "2015-01-01", "2026-01-01", "art80")["award"], 0)
+
+    def test_annual_accrual(self):
+        self.assertAlmostEqual(labor.annual_accrued("2025-01-01", "2025-12-31"), 21, delta=0.1)
+        self.assertAlmostEqual(labor.annual_accrued("2020-01-01", "2025-12-31") - labor.annual_accrued("2020-01-01", "2024-12-31"),
+                               30, delta=0.2)
+
+    def test_sick_tiers(self):
+        days = [f"2026-01-{d:02d}" for d in range(1, 32)] + [f"2026-02-{d:02d}" for d in range(1, 29)] + \
+               [f"2026-03-{d:02d}" for d in range(1, 32)] + ["2026-04-01", "2027-02-01"]
+        t = labor.sick_tiers(days)
+        self.assertEqual(t["2026-01-30"], 1.0)
+        self.assertEqual(t["2026-01-31"], 0.75)
+        self.assertEqual(t["2026-03-31"], 0.75)  # day 90
+        self.assertEqual(t["2026-04-01"], 0.0)   # day 91
+        self.assertEqual(t["2027-02-01"], 1.0)   # a new sick-leave year
+
+    def test_gosi(self):
+        s = db.get_settings()
+        emp = {"basic": 5000, "housing": 1250, "is_saudi": 1, "gosi_system": "legacy"}
+        self.assertEqual(labor.gosi(emp, "2026-11-20", s)["employee"], labor.round2(6250 * 0.0975))
+        emp["gosi_system"] = "new"
+        self.assertEqual(labor.gosi(emp, "2026-11-20", s)["employee"], labor.round2(6250 * 0.1075))
+        self.assertEqual(labor.gosi(emp, "2026-06-20", s)["employee"], labor.round2(6250 * 0.1025))
+        emp.update(is_saudi=0)
+        g = labor.gosi(emp, "2026-11-20", s)
+        self.assertEqual((g["employee"], g["employer"]), (0.0, 125.0))
+
+    def test_cycle(self):
+        self.assertEqual(payroll.cycle_for("2026-11-25", 21), (labor.d("2026-11-21"), labor.d("2026-12-20")))
+        self.assertEqual(payroll.cycle_for("2026-11-20", 21), (labor.d("2026-10-21"), labor.d("2026-11-20")))
+        self.assertEqual(payroll.cycle_for("2027-01-05", 21), (labor.d("2026-12-21"), labor.d("2027-01-20")))
+        self.assertEqual(payroll.pay_date_for("2026-11-20", {"pay_day": 27}), "2026-11-27")
+
+    def test_importers(self):
+        dat = b"     7\t2026-11-21 08:31:02\t1\t0\t0\t0\n     7\t2026-11-21 16:02:40\t1\t0\t0\t0\n"
+        rows, bad = importers.parse_file("1_attlog.dat", dat)
+        self.assertEqual([r["pin"] for r in rows], ["7", "7"])
+        csv_ = "AC-No.,Name,Time\n7,Ali,21/11/2026 08:31\n7,Ali,21/11/2026 04:02 PM\n".encode()
+        rows, bad = importers.parse_file("x.csv", csv_)
+        self.assertEqual(rows[1]["ts"], "2026-11-21 16:02:00")
+        rows, _ = importers.parse_file("x.csv", csv_.replace(b"21/11/2026", b"11/21/2026"), "mdy")
+        self.assertEqual(rows[0]["ts"], "2026-11-21 08:31:00")
+        self.assertEqual(len(importers.parse_file("x.xlsx", make_xlsx([["No.", "Date/Time"], ["9", "2026-11-22 08:29:00"],
+                                                                       ["9", 46348.5]]))[0]), 2)
+
+
+def make_xlsx(rows):
+    buf = io.BytesIO()
+    z = zipfile.ZipFile(buf, "w")
+    strings, xml_rows = [], []
+    for i, r in enumerate(rows, 1):
+        cells = []
+        for j, v in enumerate(r):
+            ref = chr(65 + j) + str(i)
+            if isinstance(v, (int, float)):
+                cells.append(f'<c r="{ref}"><v>{v}</v></c>')
+            else:
+                strings.append(v)
+                cells.append(f'<c r="{ref}" t="s"><v>{len(strings) - 1}</v></c>')
+        xml_rows.append(f'<row r="{i}">{"".join(cells)}</row>')
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    z.writestr("xl/sharedStrings.xml", f'<sst {ns}>' + "".join(f"<si><t>{s}</t></si>" for s in strings) + "</sst>")
+    z.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData>{"".join(xml_rows)}</sheetData></worksheet>')
+    z.close()
+    return buf.getvalue()
+
+
+class T2Flow(Base):
+    def emp(self, **kw):
+        body = {"emp_no": kw.get("emp_no", "2001"), "device_pin": kw.get("pin", "21"), "name_ar": kw.get("name", "موظف تجربة"),
+                "name_en": "Test", "hire_date": kw.get("hire", "2026-01-01"), "basic": kw.get("basic", 3000),
+                "housing": 750, "transport": 250, "gender": kw.get("gender", "M"), "is_saudi": kw.get("saudi", 0),
+                "default_week": kw.get("week", {"0": 1, "1": 1, "2": 1, "3": 1, "5": 1, "6": 1})}  # Friday (4) off
+        st, d = self.admin.call("POST", "/api/admin/employees", body)
+        self.assertEqual(st, 200, d)
+        return d
+
+    def test_a_adms_flow(self):
+        e = self.emp()
+        A = Client(f"http://127.0.0.1:{self.adms_port}")
+        st, txt = A.call("GET", "/iclock/cdata?SN=TESTSN001&options=all&pushver=2.4.1", csrf=False, raw=True)
+        self.assertEqual(st, 200)
+        self.assertIn("GET OPTION FROM: TESTSN001", txt)
+        log = "21\t2026-11-23 08:41:10\t0\t1\t0\t0\n21\t2026-11-23 16:00:30\t1\t1\t0\t0\n"
+        st, txt = A.call("POST", "/iclock/cdata?SN=TESTSN001&table=ATTLOG&Stamp=100", log.encode(), csrf=False, raw=True)
+        self.assertEqual(st, 200)  # answered OK but nothing stored until the owner approves the device
+        self.assertIsNone(db.q1("SELECT id FROM punches WHERE pin='21'"))
+        st, d = self.admin.call("GET", "/api/admin/devices")
+        dev = [x for x in d["devices"] if x["sn"] == "TESTSN001"][0]
+        self.assertEqual(dev["status"], "pending")
+        self.admin.call("PUT", f"/api/admin/devices/{dev['id']}", {"status": "approved", "name": "Entrance"})
+        st, txt = A.call("POST", "/iclock/cdata?SN=TESTSN001&table=ATTLOG&Stamp=100", log.encode(), csrf=False, raw=True)
+        self.assertEqual((st, txt), (200, "OK: 2"))
+        # Friday 2026-11-27 is his rest day: worked → overtime. Wednesday 2026-11-25 absent? now = 12:00 → absent? shift 08:30-16:00 → not_in_yet
+        log2 = "21\t2026-11-20 16:10:00\t0\t1\n21\t2026-11-21 00:55:00\t1\t1\n"
+        A.call("POST", "/iclock/cdata?SN=TESTSN001&table=ATTLOG", log2.encode(), csrf=False, raw=True)
+        A.call("POST", "/iclock/cdata?SN=TESTSN001&table=OPERLOG", b"USER PIN=21\tName=Test\tPri=0\n", csrf=False, raw=True)
+        # approval queued a "send everything again" command first
+        st, txt = A.call("GET", "/iclock/getrequest?SN=TESTSN001", csrf=False, raw=True)
+        self.assertIn(":CHECK", txt)
+        cid0 = int(txt.split(":")[1])
+        A.call("POST", "/iclock/devicecmd?SN=TESTSN001", f"ID={cid0}&Return=0&CMD=CHECK".encode(), csrf=False, raw=True)
+        st, d = self.admin.call("POST", f"/api/admin/devices/{dev['id']}/command", {"action": "query_all"})
+        self.assertEqual(st, 200)
+        st, txt = A.call("GET", "/iclock/getrequest?SN=TESTSN001", csrf=False, raw=True)
+        self.assertTrue(txt.startswith(f"C:{d['id']}:DATA QUERY ATTLOG"), txt)
+        A.call("POST", "/iclock/devicecmd?SN=TESTSN001", f"ID={d['id']}&Return=0&CMD=DATA".encode(), csrf=False, raw=True)
+        cmd = db.q1("SELECT status FROM device_commands WHERE id=?", (d["id"],))
+        self.assertEqual(cmd["status"], "done")
+        st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-21&end=2026-11-25&employee_id={e['id']}")
+        days = {x["date"]: x for x in d["employees"][0]["days"]}
+        self.assertEqual(days["2026-11-23"]["status"], "late")
+        self.assertEqual(days["2026-11-23"]["late"], 11)
+        self.assertEqual(days["2026-11-22"]["status"], "absent")
+        self.assertEqual(days["2026-11-25"]["status"], "not_in_yet")
+        # the 20th night punches belong to the 20th (out at 00:55 before the 05:00 day boundary)
+        st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-20&end=2026-11-20&employee_id={e['id']}")
+        r20 = d["employees"][0]["days"][0]
+        self.assertEqual((r20["status"], r20["worked"], r20["ot"]), ("off_worked", 525, 525))
+
+    def test_b_payroll_rules(self):
+        e = self.emp(emp_no="3001", pin="31", basic=4000, saudi=1)
+        pin = "31"
+        punches = []
+        # cycle 2026-10-21 → 2026-11-20. Work every scheduled day 08:30-16:00, plus two Fridays (rest days) 6h each.
+        for day in labor.daterange("2026-10-21", "2026-11-20"):
+            if day.weekday() == 4:
+                if day.isoformat() in ("2026-10-23", "2026-10-30"):
+                    punches += [{"pin": pin, "ts": f"{day} 10:00:00"}, {"pin": pin, "ts": f"{day} 16:00:00"}]
+                continue
+            if day.isoformat() == "2026-11-02":
+                continue  # absent
+            tin = "08:52:00" if day.isoformat() == "2026-11-03" else "08:29:00"  # 22 min late once
+            punches += [{"pin": pin, "ts": f"{day} {tin}"}, {"pin": pin, "ts": f"{day} 16:01:00"}]
+        adms.ingest_punches(punches, "import", actor="test")
+        # advance without written consent: 2000 in one go → capped to 10% of 5000 = 500
+        db.x("INSERT INTO advances(employee_id, amount, months, employee_consent, status, approved_amount, monthly_installment, start_cycle, created_at) "
+             "VALUES (?,?,?,?,?,?,?,?,?)", (e["id"], 2000, 1, 0, "approved", 2000, 2000, "2026-11-20", db.now_s()))
+        line = [x for x in payroll.preview("2026-11-20") if x["employee_id"] == e["id"]][0]
+        gross = 4000 + 750 + 250
+        daily, hourly = gross / 30, gross / 30 / 8
+        self.assertEqual(line["absent_days"], 1)
+        self.assertAlmostEqual(line["absent_deduction"], daily, delta=0.01)
+        self.assertEqual(line["late_minutes"], 22)
+        self.assertEqual(line["ot_minutes"], 720)
+        self.assertAlmostEqual(line["ot_pay"], 12 * (hourly + 4000 / 30 / 8 * 0.5), delta=0.02)
+        self.assertEqual(line["advance_deduction"], 500)
+        self.assertTrue(any("المادة 92" in w for w in line["warnings"]))
+        self.assertAlmostEqual(line["gosi_employee"], 4750 * 0.1075, delta=0.01)  # hired after 3 Jul 2024: new GOSI system
+        expected = gross - daily - 22 * hourly / 60 + line["ot_pay"] - 500 - line["gosi_employee"]
+        self.assertAlmostEqual(line["net"], expected, delta=0.05)
+        # approve → the installment is recorded, reopen → removed
+        rid = payroll.compute_run("2026-11-20", "test")
+        payroll.approve_run(rid, "test")
+        adv = db.q1("SELECT * FROM advances WHERE employee_id=?", (e["id"],))
+        self.assertEqual(payroll.advance_balance(adv), 1500)
+        payroll.reopen_run(rid, "test")
+        self.assertEqual(payroll.advance_balance(adv), 2000)
+
+    def test_c_portal(self):
+        st, d = self.admin.call("POST", "/api/admin/employees", {"emp_no": "4001", "device_pin": "41", "name_ar": "سارة",
+                                                                  "hire_date": "2024-01-01", "gender": "F", "basic": 4000,
+                                                                  "phone": "0551234567", "default_week": {"2": 1}})
+        self.assertEqual(st, 200, d)
+        pin = d["pin"]
+        P = Client(f"http://127.0.0.1:{self.port}")
+        st, _ = P.call("POST", "/api/portal/login", {"login": "4001", "pin": "000000"})
+        self.assertEqual(st, 401)
+        st, d = P.call("POST", "/api/portal/login", {"login": "+966 55 123 4567", "pin": pin})
+        self.assertEqual(st, 200, d)
+        self.assertTrue(d["must_change_pin"])
+        st, _ = P.call("GET", "/api/portal/home")
+        self.assertEqual(st, 403)
+        st, d = P.call("POST", "/api/portal/pin", {"current": pin, "new": "482915"})
+        self.assertEqual(st, 200, d)
+        st, home = P.call("GET", "/api/portal/home")
+        self.assertEqual(st, 200, home)
+        self.assertEqual(len(home["upcoming"]), 7)
+        st, d = P.call("POST", "/api/portal/leaves", {"leave_type": "paternity", "start_date": "2026-12-01", "end_date": "2026-12-02"})
+        self.assertEqual(st, 400)  # paternity is for men
+        st, d = P.call("POST", "/api/portal/leaves", {"leave_type": "annual", "start_date": "2026-12-01", "end_date": "2026-12-03"})
+        self.assertEqual(st, 200, d)
+        st, d = P.call("POST", "/api/portal/advances", {"amount": 1000, "months": 2})
+        self.assertEqual(st, 400)  # consent required
+        st, d = P.call("POST", "/api/portal/advances", {"amount": 1000, "months": 2, "consent": True})
+        self.assertEqual(st, 200, d)
+        st, d = P.call("GET", "/api/portal/payslips")
+        self.assertEqual(d["payslips"], [])
+        # another employee's document is not reachable
+        other = db.q1("SELECT id FROM employees WHERE emp_no<>'4001' LIMIT 1")
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 64).decode()
+        st, d = self.admin.call("POST", "/api/admin/documents", {"employee_id": other["id"], "doc_type": "iqama",
+                                                                  "expiry_date": "2026-12-10", "file": {"name": "a.png", "data": png}})
+        self.assertEqual(st, 200, d)
+        st, _ = P.call("GET", f"/api/portal/documents/{d['id']}/file")
+        self.assertEqual(st, 404)
+        st, _ = P.call("GET", "/api/admin/employees")
+        self.assertEqual(st, 401)
+        # no CSRF header → refused
+        st, _ = P.call("POST", "/api/portal/lang", {"lang": "en"}, csrf=False)
+        self.assertEqual(st, 403)
+
+    def test_d_bridge_and_import(self):
+        tok = db.get_settings()["bridge_token"]
+        B = Client(f"http://127.0.0.1:{self.port}")
+        st, d = B.call("POST", "/api/bridge/punches", {"punches": [{"pin": "88", "ts": "2026-11-24 08:30:00"}]}, csrf=False,
+                       headers={"Authorization": "Bearer wrong"})
+        self.assertEqual(st, 401)
+        st, d = B.call("POST", "/api/bridge/punches", {"device": {"serial": "BR1"}, "punches": [
+            {"pin": "88", "ts": "2026-11-24 08:30:00"}, {"pin": "88", "ts": "2026-11-24 08:30:00"}],
+            "users": [{"pin": "88", "name": "X"}]}, csrf=False, headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual((st, d["added"]), (200, 1))
+        data = base64.b64encode(b"88\t2026-11-24 16:00:00\t1\t0\n88\t2026-11-24 08:30:00\t0\t0\n").decode()
+        st, d = self.admin.call("POST", "/api/admin/import/punches", {"file": {"name": "attlog.dat", "data": data}, "preview": True})
+        self.assertEqual((st, d["rows"], d["unknown_pins"]), (200, 2, ["88"]))
+        st, d = self.admin.call("POST", "/api/admin/import/punches", {"file": {"name": "attlog.dat", "data": data}, "preview": False})
+        self.assertEqual(d["added"], 1)
+
+    def test_e_static_and_headers(self):
+        r = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/admin")
+        self.assertIn("default-src 'self'", r.headers["Content-Security-Policy"])
+        st, _ = self.admin.call("GET", "/static/../malfa_hr/db.py", raw=True)
+        self.assertEqual(st, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+def mk_emp(no, pin, week=None, **kw):
+    """Insert an employee directly. Default: morning shift (id 1) every day except Friday."""
+    week = {"0": 1, "1": 1, "2": 1, "3": 1, "5": 1, "6": 1} if week is None else week
+    row = dict(emp_no=no, device_pin=pin, name_ar="اختبار " + no, name_en="Test " + no, hire_date=kw.pop("hire", "2026-01-01"),
+               basic=kw.pop("basic", 3000), housing=750, transport=250, default_week=json.dumps(week), is_saudi=0,
+               gosi_system="legacy", status="active", created_at=db.now_s())
+    row.update(kw)
+    eid = db.x(f"INSERT INTO employees({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+    db.x("INSERT INTO salary_history(employee_id, effective_date, basic, housing, transport, other_allowance) VALUES (?,?,?,?,?,0)",
+         (eid, row["hire_date"], row["basic"], row["housing"], row["transport"]))
+    return db.q1("SELECT * FROM employees WHERE id=?", (eid,))
+
+
+def line_for(eid, cycle_end):
+    return [x for x in payroll.preview(cycle_end) if x["employee_id"] == eid][0]
+
+
+def day_for(eid, day):
+    e = db.q1("SELECT * FROM employees WHERE id=?", (eid,))
+    return attendance.compute([e], day, day)[eid][0]
+
+
+class T3Council(unittest.TestCase):
+    """Regression tests for the bugs the review council reproduced."""
+
+    def test_empty_week_rejected_and_unscheduled_not_overtime(self):
+        from malfa_hr import api_admin
+        from malfa_hr.web import HTTPError
+        with self.assertRaises(HTTPError):
+            api_admin.read_employee({"emp_no": "x1", "name_ar": "x", "hire_date": "2026-01-01", "default_week": {}})
+        e = mk_emp("5001", "501", week={})
+        adms.ingest_punches([{"pin": "501", "ts": f"{d} 08:29:00"} for d in ("2026-11-01", "2026-11-02")] +
+                            [{"pin": "501", "ts": f"{d} 16:01:00"} for d in ("2026-11-01", "2026-11-02")], "import")
+        ln = line_for(e["id"], "2026-11-20")
+        self.assertEqual(ln["ot_minutes"], 0)
+        self.assertTrue(any("جدول" in w for w in ln["warnings"]))
+
+    def test_partial_month_feb_costs_exactly_missing_days(self):
+        e = mk_emp("5002", "502", end_date="2027-03-19")
+        ln = line_for(e["id"], "2027-03-20")   # 28-day cycle, last day not employed
+        self.assertAlmostEqual(ln["earned"], 4000 - 4000 / 30, delta=0.01)
+
+    def test_whole_cycle_unpaid_never_negative(self):
+        e = mk_emp("5003", "503", hire="2026-09-01", is_saudi=1, gosi_system="legacy")
+        db.x("INSERT INTO leave_requests(employee_id, leave_type, start_date, end_date, days, status) VALUES (?,?,?,?,?,?)",
+             (e["id"], "unpaid", "2026-10-21", "2026-11-20", 31, "approved"))
+        db.x("INSERT INTO advances(employee_id, amount, months, employee_consent, status, approved_amount, monthly_installment, start_cycle) "
+             "VALUES (?,?,?,?,?,?,?,?)", (e["id"], 300, 1, 1, "approved", 300, 300, "2026-11-20"))
+        ln = line_for(e["id"], "2026-11-20")
+        self.assertEqual(ln["earned"] - ln["unpaid_leave_deduction"], 0)
+        self.assertEqual(ln["advance_deduction"], 0)     # deferred, not taken from a zero salary
+
+    def test_loan_cap_is_total_and_no_double_deduction(self):
+        e = mk_emp("5004", "504")
+        for _ in range(2):
+            db.x("INSERT INTO advances(employee_id, amount, months, employee_consent, status, approved_amount, monthly_installment, start_cycle) "
+                 "VALUES (?,?,?,?,?,?,?,?)", (e["id"], 2000, 1, 0, "approved", 2000, 2000, "2026-10-20"))
+        ln = line_for(e["id"], "2026-11-20")
+        self.assertLessEqual(ln["advance_deduction"], 400.0 + 0.01)   # 10% of 4000 for both together
+        # two cycles computed before either is approved: approving both must not over-deduct
+        f = mk_emp("5005", "505")
+        aid = db.x("INSERT INTO advances(employee_id, amount, months, employee_consent, status, approved_amount, monthly_installment, start_cycle) "
+                   "VALUES (?,?,?,?,?,?,?,?)", (f["id"], 300, 1, 1, "approved", 300, 300, "2026-09-20"))
+        r1, r2_ = payroll.compute_run("2026-09-20", "t"), payroll.compute_run("2026-10-20", "t")
+        payroll.approve_run(r1, "t")
+        payroll.approve_run(r2_, "t")
+        paid = db.q1("SELECT SUM(amount) s FROM advance_deductions WHERE advance_id=?", (aid,))["s"]
+        self.assertEqual(paid, 300)
+        payroll.reopen_run(r2_, "t")
+        payroll.reopen_run(r1, "t")
+
+    def test_punch_pairing(self):
+        e = mk_emp("5006", "506")
+        adms.ingest_punches([{"pin": "506", "ts": "2026-11-16 16:05:00"}], "import")             # Mon: lone out punch
+        adms.ingest_punches([{"pin": "506", "ts": "2026-11-17 08:29:10"}, {"pin": "506", "ts": "2026-11-17 08:31:05"}], "import")  # double tap
+        adms.ingest_punches([{"pin": "506", "ts": f"2026-11-20 {t}"} for t in ("10:00:00", "12:00:00", "18:00:00", "20:00:00")], "import")  # Fri rest day
+        r = day_for(e["id"], "2026-11-16")
+        self.assertEqual((r["late"], r["status"], r["out"] is not None), (0, "missing_punch", True))
+        r = day_for(e["id"], "2026-11-17")
+        self.assertEqual((r["early"], r["status"]), (0, "missing_punch"))
+        r = day_for(e["id"], "2026-11-20")
+        self.assertEqual((r["status"], r["ot"]), ("off_worked", 240))
+
+    def test_blocking_device_keeps_history(self):
+        e = mk_emp("5007", "507")
+        db.x("INSERT INTO devices(sn, name, status) VALUES ('BLK1','x','approved')")
+        adms.ingest_punches([{"pin": "507", "ts": "2026-11-18 08:29:00"}, {"pin": "507", "ts": "2026-11-18 16:01:00"}], "adms", sn="BLK1")
+        db.x("UPDATE devices SET status='blocked' WHERE sn='BLK1'")
+        self.assertEqual(day_for(e["id"], "2026-11-18")["status"], "present")
+
+    def test_salary_history_and_rounding(self):
+        e = mk_emp("5008", "508", basic=3001)
+        db.x("INSERT INTO salary_history(employee_id, effective_date, basic, housing, transport, other_allowance) VALUES (?,?,?,?,?,0)",
+             (e["id"], "2026-12-01", 5000, 750, 250))
+        ln = line_for(e["id"], "2026-11-20")
+        self.assertEqual(ln["basic"], 3001)
+        parts = ln["earned"] + ln["ot_pay"] + sum(a["amount"] for a in ln["additions"]) - ln["total_deductions"]
+        self.assertAlmostEqual(parts, ln["net"], delta=0.001)
+
+    def test_structural_overtime_weekly_cap(self):
+        # Night shift (id 2): 16:00–01:00 (Thu/Fri to 02:00) with a 30-minute break, six nights a week.
+        e = mk_emp("5009", "509", week={k: 2 for k in ("0", "1", "2", "3", "4", "6")})
+        rows = []
+        for day in labor.daterange("2026-11-01", "2026-11-07"):
+            if day.weekday() == 5:
+                continue
+            end = "02:00:00" if day.weekday() in (3, 4) else "01:00:00"
+            nxt = (day + attendance.timedelta(days=1)).isoformat()
+            rows += [{"pin": "509", "ts": f"{day} 15:58:00"}, {"pin": "509", "ts": f"{nxt} {end}"}]
+        adms.ingest_punches(rows, "import")
+        days = attendance.compute([db.q1("SELECT * FROM employees WHERE id=?", (e["id"],))], "2026-10-26", "2026-11-07")[e["id"]]
+        total, weeks = attendance.weekly_excess(e, days, db.get_settings(), labor.d("2026-11-01"), labor.d("2026-11-07"))
+        # 4 nights × 8.5h + 2 nights × 9.5h = 53h, minus 2 × 0.5h already paid as daily excess over 9h = 52h → 4h over 48
+        self.assertEqual(total, 240)
+
+    def test_leave_balance_stops_at_end_date(self):
+        from malfa_hr import api_admin
+        e = mk_emp("5010", "510", hire="2025-01-01", end_date="2025-12-31")
+        self.assertAlmostEqual(api_admin.leave_balance(e, "2026-11-25")["accrued"], 21, delta=0.1)
+
+    def test_eos_resignation_one_day_short_of_two_years(self):
+        self.assertEqual(labor.eos_award(6000, "2023-03-02", "2025-02-28", "resignation")["award"], 0)
+        self.assertGreater(labor.eos_award(6000, "2023-03-02", "2025-03-01", "resignation")["award"], 0)
+
+
+class T4Security(Base):
+    """Security regressions (reuses a fresh server; the admin password was changed by T2Flow)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.port, cls.adms_port = free_port(), free_port()
+        cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "run.py"), "--host", "127.0.0.1",
+                                     "--port", str(cls.port), "--adms-port", str(cls.adms_port)], env=dict(os.environ),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/", timeout=0.5)
+                break
+            except Exception:
+                time.sleep(0.1)
+        cls.admin = Client(f"http://127.0.0.1:{cls.port}")
+        st, d = cls.admin.call("POST", "/api/admin/login", {"username": "admin", "password": "NewPassword-456"})
+        assert st == 200, d
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(5)
+
+    def test_pin_lockout_cannot_be_bypassed_with_prefixes(self):
+        e = mk_emp("6001", "601", phone="0551112233")
+        db.x("UPDATE employees SET pin_hash=?, must_change_pin=0 WHERE id=?", (security.hash_secret("482915"), e["id"]))
+        P = Client(f"http://127.0.0.1:{self.port}")
+        codes = [P.call("POST", "/api/portal/login", {"login": f"{c}0551112233", "pin": "000000"})[0] for c in "abcdefgh"]
+        self.assertIn(429, codes)
+        st, _ = P.call("POST", "/api/portal/login", {"login": "z0551112233", "pin": "482915"})
+        self.assertEqual(st, 429)   # still locked even with the right PIN
+
+    def test_adms_negative_length_and_chunked(self):
+        s = socket.create_connection(("127.0.0.1", self.adms_port))
+        s.sendall(b"POST /iclock/cdata?SN=X1&table=ATTLOG HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n")
+        self.assertIn(b"413", s.recv(200))
+        s.close()
+        db.x("INSERT OR IGNORE INTO devices(sn, name, status) VALUES ('CHUNK1','c','approved')")
+        body = b"7\t2026-11-24 08:30:00\t0\t1\n"
+        req = (b"POST /iclock/cdata?SN=CHUNK1&table=ATTLOG&Stamp=5 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+               + hex(len(body))[2:].encode() + b"\r\n" + body + b"\r\n0\r\n\r\n")
+        s = socket.create_connection(("127.0.0.1", self.adms_port))
+        s.sendall(req)
+        s.settimeout(3)
+        data = b""
+        while b"OK: " not in data:   # the status line also says OK, so wait for the body
+            chunk = s.recv(400)
+            if not chunk:
+                break
+            data += chunk
+        self.assertIn(b"OK: 1", data)
+        s.close()
+
+    def test_device_command_injection_blocked(self):
+        e = mk_emp("6002", "602", name_en="J\nC:999:CLEAR DATA")
+        with self.assertRaises(ValueError):
+            adms.queue_command("CHUNK1", "nope", e)
+        cid = adms.queue_command("CHUNK1", "push_user", e)
+        cmd = db.q1("SELECT command FROM device_commands WHERE id=?", (cid,))["command"]
+        self.assertNotIn("\n", cmd)
+        self.assertNotIn("CLEAR", cmd.replace("JC999CLEAR DATA", ""))
+
+    def test_supervisor_cannot_see_pay(self):
+        db.x("INSERT INTO admins(username, name, pass_hash, role, must_change) VALUES (?,?,?,?,0)",
+             ("sup1", "مشرف", security.hash_secret("Supervisor-123"), "supervisor"))
+        S = Client(f"http://127.0.0.1:{self.port}")
+        self.assertEqual(S.call("POST", "/api/admin/login", {"username": "sup1", "password": "Supervisor-123"})[0], 200)
+        self.assertEqual(S.call("GET", "/api/admin/payroll")[0], 403)
+        st, d = S.call("GET", "/api/admin/employees")
+        self.assertEqual(st, 200)
+        self.assertNotIn("basic", d["employees"][0])
+        self.assertEqual(S.call("GET", "/api/admin/roster")[0], 200)
+
+
+class T5Wsgi(unittest.TestCase):
+    """The WSGI entry point (used on PythonAnywhere) serves the same app as the built-in server."""
+
+    def test_wsgi_roundtrip(self):
+        import io
+        from malfa_hr import wsgi
+
+        def call(method, path, body=b"", headers=None):
+            env = {"REQUEST_METHOD": method, "PATH_INFO": path.split("?")[0], "QUERY_STRING": path.partition("?")[2],
+                   "wsgi.input": io.BytesIO(body), "CONTENT_LENGTH": str(len(body)), "REMOTE_ADDR": "10.0.0.5",
+                   "wsgi.url_scheme": "https", "CONTENT_TYPE": "application/json"}
+            for k, v in (headers or {}).items():
+                env["HTTP_" + k.upper().replace("-", "_")] = v
+            out = {}
+
+            def start(status, hdrs):
+                out["status"], out["headers"] = status, hdrs
+            data = b"".join(wsgi.application(env, start))
+            return out["status"], dict(out["headers"]), data
+
+        st, h, _ = call("GET", "/static/admin/app.js")
+        self.assertTrue(st.startswith("200"))
+        self.assertIn("javascript", h["Content-Type"])
+        self.assertIn("Strict-Transport-Security", h)
+        st, _, _ = call("POST", "/api/admin/login", b'{"username":"x","password":"y"}')
+        self.assertTrue(st.startswith("403"))   # no CSRF header
+        st, _, data = call("GET", "/api/admin/dashboard")
+        self.assertTrue(st.startswith("401"))

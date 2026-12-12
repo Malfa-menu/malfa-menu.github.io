@@ -1,0 +1,46 @@
+[Unit]
+Description=Malfa HR
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=malfa
+Group=malfa
+WorkingDirectory=/opt/malfa-hr
+Environment=MALFA_DATA_DIR=/var/lib/malfa-hr
+Environment=MALFA_HOST=127.0.0.1
+Environment=MALFA_PORT=8000
+Environment=MALFA_ADMS_HOST=0.0.0.0
+Environment=MALFA_ADMS_PORT=8081
+Environment=MALFA_QUIET=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/malfa-hr/run.py
+Restart=always
+RestartSec=3
+UMask=0077
+LimitNOFILE=8192
+TasksMax=256
+MemoryMax=512M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/malfa-hr
+
+[Install]
+WantedBy=multi-user.target
