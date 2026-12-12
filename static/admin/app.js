@@ -284,7 +284,10 @@
 
   // When the system runs on the office PC, this is the temporary address staff open on their phones.
   function linkCard(pl) {
-    if (!pl || !pl.url || location.hostname !== "localhost" && location.hostname !== "127.0.0.1") return null;
+    const local = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+    // Online, the employee site lives at this same address; on the office PC it is the temporary tunnel link.
+    if (!local) pl = { url: location.origin, fixed: true };
+    if (!pl || !pl.url) return null;
     const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast("تم النسخ"); } catch (e) { toast(text); } };
     const msg = `موقع موظفي ملفى: ${pl.url}\nادخل برقمك الوظيفي والرمز.`;
     return h("section", { class: "panel", style: { marginBottom: "16px" } },
@@ -295,7 +298,7 @@
         h("a", { class: "btn sm primary", href: `https://wa.me/?text=${encodeURIComponent(msg)}`, target: "_blank", rel: "noopener", text: "أرسله للموظفين بالواتساب" }),
         h("button", { class: "btn sm", text: "نسخ الرابط", onclick: () => copy(pl.url) }),
         h("button", { class: "btn sm", text: "رابط الداشبورد لجوالك", onclick: () => copy(pl.url + "/admin") })),
-      h("p", { class: "small muted", style: { marginTop: "10px" }, text: "الرابط يتغير لو طفيت الكمبيوتر أو أوقفت النظام. وقتها ارجع لهذي الصفحة وأرسل الجديد." }));
+      pl.fixed ? null : h("p", { class: "small muted", style: { marginTop: "10px" }, text: "الرابط يتغير لو طفيت الكمبيوتر أو أوقفت النظام. وقتها ارجع لهذي الصفحة وأرسل الجديد." }));
   }
 
   async function pageToday() {
