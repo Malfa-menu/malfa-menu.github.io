@@ -1571,23 +1571,104 @@
 
   // ----------------------------------------------------------- settings
   // Phone punching: on/off, where the café is, and how far away a punch still counts.
-  function mobilePunchSection(s, chk) {
-    const lat = input("mobile_punch_lat", s.mobile_punch_lat ?? "", { dir: "ltr", inputmode: "decimal", placeholder: "24.7136" });
-    const lng = input("mobile_punch_lng", s.mobile_punch_lng ?? "", { dir: "ltr", inputmode: "decimal", placeholder: "46.5753" });
-    const radius = input("mobile_punch_radius", s.mobile_punch_radius ?? 100, { type: "number", min: 20, max: 2000, step: "10", inputmode: "numeric" });
-    const mapLink = h("a", { target: "_blank", rel: "noopener", text: "شوف الموقع على الخريطة" });
-    const note = h("span", { class: "hint", role: "status" });
-    const syncMap = () => {
-      const ok = lat.value.trim() && lng.value.trim();
-      mapLink.hidden = !ok;
-      if (ok) mapLink.href = `https://www.google.com/maps?q=${encodeURIComponent(lat.value.trim())},${encodeURIComponent(lng.value.trim())}`;
+  // A small OpenStreetMap map (no library): tap to place the café, the circle is where a phone punch counts.
+  function zoneMap(get, onPick) {
+    const TILE = 256;
+    let z = 17, center = null, drag = null;
+    const tiles = h("div", { class: "zm-tiles" });
+    const ring = h("div", { class: "zm-ring" });
+    const pin = h("div", { class: "zm-pin" });
+    const box = h("div", { class: "zone-map", dir: "ltr", role: "application", tabindex: "0",
+      "aria-label": "خريطة موقع المقهى. اضغط في مكان المقهى عشان تحدده" }, tiles, ring, pin,
+      h("div", { class: "zm-zoom" },
+        h("button", { type: "button", "aria-label": "تكبير", text: "+", onclick: () => zoom(1) }),
+        h("button", { type: "button", "aria-label": "تصغير", text: "−", onclick: () => zoom(-1) })),
+      h("div", { class: "zm-credit", text: "© OpenStreetMap" }));
+    const world = (lat, lng) => {
+      const n = TILE * 2 ** z, r = lat * Math.PI / 180;
+      return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n];
     };
-    lat.addEventListener("input", syncMap); lng.addEventListener("input", syncMap); syncMap();
+    const unworld = (x, y) => {
+      const n = TILE * 2 ** z;
+      return [Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI, x / n * 360 - 180];
+    };
+    function draw() {
+      const w = box.clientWidth, hh = box.clientHeight;
+      if (!w || !center) return;
+      const [cx, cy] = world(center[0], center[1]);
+      const ox = cx - w / 2, oy = cy - hh / 2, max = 2 ** z;
+      clear(tiles);
+      for (let tx = Math.floor(ox / TILE); tx <= Math.floor((ox + w) / TILE); tx++) {
+        for (let ty = Math.floor(oy / TILE); ty <= Math.floor((oy + hh) / TILE); ty++) {
+          if (ty < 0 || ty >= max) continue;
+          const img = h("img", { alt: "", draggable: "false", src: `https://tile.openstreetmap.org/${z}/${((tx % max) + max) % max}/${ty}.png` });
+          img.style.left = (tx * TILE - ox) + "px"; img.style.top = (ty * TILE - oy) + "px";
+          tiles.appendChild(img);
+        }
+      }
+      const p = get();
+      pin.hidden = ring.hidden = !p;
+      if (!p) return;
+      const [px, py] = world(p.lat, p.lng);
+      const mpp = 156543.03392 * Math.cos(p.lat * Math.PI / 180) / 2 ** z;
+      const rp = Math.max(4, p.radius / mpp);
+      Object.assign(pin.style, { left: (px - ox) + "px", top: (py - oy) + "px" });
+      Object.assign(ring.style, { left: (px - ox - rp) + "px", top: (py - oy - rp) + "px", width: 2 * rp + "px", height: 2 * rp + "px" });
+    }
+    function zoom(d) { z = Math.min(19, Math.max(12, z + d)); draw(); }
+    box.addEventListener("wheel", (ev) => { ev.preventDefault(); zoom(ev.deltaY < 0 ? 1 : -1); }, { passive: false });
+    box.addEventListener("pointerdown", (ev) => {
+      if (ev.target.closest(".zm-zoom")) return;
+      drag = { x: ev.clientX, y: ev.clientY, c: world(center[0], center[1]), moved: false };
+      box.setPointerCapture(ev.pointerId);
+    });
+    box.addEventListener("pointermove", (ev) => {
+      if (!drag) return;
+      const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
+      if (drag.moved) { center = unworld(drag.c[0] - dx, drag.c[1] - dy); draw(); }
+    });
+    box.addEventListener("pointerup", (ev) => {
+      if (!drag) return;
+      const was = drag; drag = null;
+      if (was.moved) return;
+      const r = box.getBoundingClientRect(), [cx, cy] = world(center[0], center[1]);
+      const [la, ln] = unworld(cx - r.width / 2 + (ev.clientX - r.left), cy - r.height / 2 + (ev.clientY - r.top));
+      onPick(la, ln);
+      draw();
+    });
+    box.addEventListener("pointercancel", () => { drag = null; });
+    if (window.ResizeObserver) new ResizeObserver(() => draw()).observe(box);   // draws once the section is on screen
+    return {
+      el: box,
+      show(lat, lng) { center = [lat, lng]; requestAnimationFrame(draw); },
+      redraw: () => requestAnimationFrame(draw),
+    };
+  }
+
+  // Phone punching: on/off, where the café is (picked on the map), and how far away a punch still counts.
+  function mobilePunchSection(s, chk) {
+    const lat = input("mobile_punch_lat", s.mobile_punch_lat ?? "", { dir: "ltr", inputmode: "decimal", placeholder: "24.7422" });
+    const lng = input("mobile_punch_lng", s.mobile_punch_lng ?? "", { dir: "ltr", inputmode: "decimal", placeholder: "46.5719" });
+    const radius = input("mobile_punch_radius", s.mobile_punch_radius ?? 100, { type: "number", min: 20, max: 2000, step: "10", inputmode: "numeric" });
+    const note = h("span", { class: "hint", role: "status" });
+    const point = () => {
+      const a = parseFloat(lat.value), b = parseFloat(lng.value);
+      return isFinite(a) && isFinite(b) ? { lat: a, lng: b, radius: Math.max(20, parseFloat(radius.value) || 100) } : null;
+    };
+    const map = zoneMap(point, (a, b) => {
+      lat.value = a.toFixed(6); lng.value = b.toFixed(6);
+      note.textContent = "تم تحديد موقع المقهى. اضغط حفظ الإعدادات تحت.";
+    });
+    const p0 = point();
+    map.show(p0 ? p0.lat : 24.7422, p0 ? p0.lng : 46.5719);   // Malfa, Samhaniya, until a point is set
+    for (const el of [lat, lng, radius]) el.addEventListener("input", () => map.redraw());
     const here = h("button", { class: "btn sm", type: "button", text: "استخدم موقعي الحالي", onclick: () => {
       if (!window.isSecureContext || !navigator.geolocation) { note.textContent = "تحديد الموقع يحتاج فتح الداشبورد من رابط https"; return; }
       here.disabled = true; note.textContent = "نحدد موقعك…";
       navigator.geolocation.getCurrentPosition((pos) => {
-        lat.value = pos.coords.latitude.toFixed(6); lng.value = pos.coords.longitude.toFixed(6); syncMap();
+        lat.value = pos.coords.latitude.toFixed(6); lng.value = pos.coords.longitude.toFixed(6);
+        map.show(pos.coords.latitude, pos.coords.longitude);
         here.disabled = false;
         note.textContent = `تم تحديد الموقع بدقة ${Math.round(pos.coords.accuracy)} م. اضغط حفظ الإعدادات تحت.`;
       }, (err) => {
@@ -1595,13 +1676,17 @@
         note.textContent = err.code === 1 ? "اسمح للمتصفح بالوصول لموقعك وحاول مرة ثانية" : "ما قدرنا نحدد موقعك. حاول مرة ثانية";
       }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
     } });
+    const recenter = h("button", { class: "btn sm ghost", type: "button", text: "رجّع الخريطة للمقهى", onclick: () => {
+      const p = point(); if (p) map.show(p.lat, p.lng);
+    } });
     return h("section", { class: "section" }, h("div", { class: "group-title", text: "البصمة من الجوال" }), h("div", { class: "grid" },
       h("div", { class: "field span-all" }, chk("mobile_punch", "اسمح للموظفين يبصمون دخول وخروج من جوالاتهم في موقع الموظفين", s.mobile_punch),
-        h("span", { class: "hint", text: "البصمة تنحسب فقط إذا كان الموظف داخل المسافة اللي تحددها حول المقهى. نقرأ موقعه لحظة البصمة بس، ووقت البصمة من السيرفر مو من جواله. تقدر توقفها لأي موظف من صفحة تعديل بياناته." })),
-      field("خط العرض", lat), field("خط الطول", lng),
-      field("المسافة المسموحة (متر)", radius, "100 متر مناسبة لأغلب المحلات. زدها لو الموظفين يشتكون إن البصمة ترفض وهم داخل المقهى"),
-      h("div", { class: "field span-all" }, h("div", { class: "btn-row" }, here, mapLink), note,
-        h("span", { class: "hint", text: "اضغط الزر وأنت داخل المقهى، أو انسخ الإحداثيات من خرائط قوقل." }))));
+        h("span", { class: "hint", text: "البصمة تنحسب فقط إذا كان الموظف داخل الدائرة اللي تحددها حول المقهى. نقرأ موقعه لحظة البصمة بس، ووقت البصمة من السيرفر مو من جواله. تقدر توقفها لأي موظف من صفحة تعديل بياناته." })),
+      h("div", { class: "field span-all zone-field" }, map.el,
+        h("span", { class: "hint", text: "اضغط على الخريطة في مكان المقهى. الدائرة البرتقالية هي المنطقة اللي تنقبل فيها البصمة. اسحب الخريطة عشان تتحرك، واستخدم + و − للتكبير." }),
+        h("div", { class: "btn-row" }, here, recenter), note),
+      field("المسافة المسموحة (متر)", radius, "تكبر الدائرة وتصغر على الخريطة. 50 إلى 100 متر مناسبة لأغلب المحلات"),
+      field("خط العرض", lat), field("خط الطول", lng)));
   }
 
   async function pageSettings() {
