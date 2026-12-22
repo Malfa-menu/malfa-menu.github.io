@@ -688,3 +688,58 @@ class T7Exempt(Base):
         self.assertEqual(st, 200)
         st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-24&end=2026-11-24&employee_id={e['id']}")
         self.assertEqual(d["employees"][0]["days"][0]["status"], "unscheduled")
+
+
+class T8FlexibleRest(Base):
+    """One rest day a week that can move: rest day worked + a work day missed in the same week is a swap."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+
+    def emp(self, no, pin):
+        st, e = self.admin.call("POST", "/api/admin/employees", {
+            "emp_no": no, "name_ar": "تبديل " + no, "hire_date": "2026-01-01", "basic": 3000, "device_pin": pin,
+            "default_week": {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "5": 1}})      # Sunday off
+        self.assertEqual(st, 200, e)
+        return e["id"]
+
+    def punch_days(self, pin, days):
+        sh = attendance.load_shifts()[1]
+        for d in days:
+            st, en = attendance.shift_window(sh, labor.d(d))
+            for t in (st, en):
+                db.x("INSERT OR IGNORE INTO punches(pin, ts, source, created_at) VALUES (?,?,?,?)",
+                     (pin, t.strftime(attendance.FMT), "import", "2026-12-01 00:00:00"))
+
+    def week(self, eid, start="2026-11-22", end="2026-11-28"):
+        res = attendance.compute([db.q1("SELECT * FROM employees WHERE id=?", (eid,))], start, end,
+                                 now=attendance.datetime(2026, 12, 10))
+        return {r["date"]: r for r in res[eid]}
+
+    def test_swap_and_full_week(self):
+        db.set_setting("tracking_start", "2026-11-01")
+        db.set_setting("flexible_rest_day", True)
+        wk = ["2026-11-%02d" % d for d in range(22, 29)]          # Sun 22 .. Sat 28
+        a = self.emp("8801", "881")
+        self.punch_days("881", [d for d in wk if d != "2026-11-25"])  # worked Sunday, rested Wednesday
+        r = self.week(a)
+        self.assertEqual(r["2026-11-22"]["status"], "present")
+        self.assertIn("swap", r["2026-11-22"]["flags"])
+        self.assertEqual(r["2026-11-22"]["ot"], 0)
+        self.assertEqual(r["2026-11-25"]["status"], "off")
+        self.assertEqual(attendance.summarize(list(r.values()))["absent"], 0)
+        # Asking for part of the week still settles the whole week.
+        self.assertEqual(self.week(a, "2026-11-22", "2026-11-23")["2026-11-22"]["status"], "present")
+        b = self.emp("8802", "882")
+        self.punch_days("882", wk)                                   # all seven days
+        r = self.week(b)
+        self.assertEqual(r["2026-11-22"]["status"], "off_worked")
+        self.assertGreater(r["2026-11-22"]["ot"], 0)
+        c = self.emp("8803", "883")
+        self.punch_days("883", [d for d in wk if d not in ("2026-11-24", "2026-11-26")])   # Sunday worked, two days missed
+        sm = attendance.summarize(list(self.week(c).values()))
+        self.assertEqual(sm["absent"], 1)
+        self.assertEqual(sm["off_worked"], 0)
+        # Switched off: back to rest-day overtime plus an absence.
+        db.set_setting("flexible_rest_day", False)
+        r = self.week(a)
+        self.assertEqual((r["2026-11-22"]["status"], r["2026-11-25"]["status"]), ("off_worked", "absent"))

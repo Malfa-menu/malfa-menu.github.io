@@ -163,7 +163,7 @@ def _pairs(stamps):
     return pairs, len(stamps) % 2 == 0 and len(stamps) > 0
 
 
-def compute_day(ctx, emp, day, now=None):
+def compute_day(ctx, emp, day, now=None, force_shift=None):
     now = now or db.now()
     s = ctx.settings
     iso = day.isoformat()
@@ -181,7 +181,7 @@ def compute_day(ctx, emp, day, now=None):
         # Managers outside fingerprint attendance: no schedule, no absence, no lateness, no overtime.
         rec["status"] = "exempt"
         return rec
-    shift, src, cover = ctx.scheduled(emp, day)
+    shift, src, cover = (force_shift, "swap", False) if force_shift else ctx.scheduled(emp, day)
     stamps = _dedupe(ctx.stamps(emp, iso))
     rec["punches"] = [t.strftime(FMT) for t in stamps]
     rec["sources"] = [ctx.source_of(emp, t) for t in stamps]
@@ -328,11 +328,55 @@ def weekly_excess(emp, days, s, period_start, period_end):
     return total, out
 
 
+AR_DAYS = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+
+
+def _day_name(iso):
+    d = labor.d(iso)
+    return f"{AR_DAYS[d.weekday()]} {d.day}/{d.month}"
+
+
+def _swap_rest_days(ctx, emp, days, now):
+    """Flexible rest day: in a Sun–Sat week, working the rest day and missing a working day is a swap agreed
+    in the shop, not rest-day overtime plus an absence. Only a full week worked earns rest-day overtime."""
+    weeks = {}
+    for i, r in enumerate(days):
+        d = labor.d(r["date"])
+        weeks.setdefault(d - timedelta(days=(d.weekday() + 1) % 7), []).append(i)
+    for idx in weeks.values():
+        worked_rest = [i for i in idx if days[i]["status"] == "off_worked" and not days[i]["cover"]]
+        missed = [i for i in idx if days[i]["status"] == "absent" and "confirmed" not in days[i]["flags"]]
+        for wi, mi in zip(worked_rest, missed):
+            gone = days[mi]
+            shift = ctx.shifts.get(gone["shift_id"])
+            if not shift:
+                continue
+            came = compute_day(ctx, emp, labor.d(days[wi]["date"]), now, force_shift=shift)
+            came["flags"].append("swap")
+            came["swap_with"] = gone["date"]
+            came["note"] = "بدل راحته يوم " + _day_name(gone["date"])
+            days[wi] = came
+            days[mi] = dict(gone, status="off", late=0, early=0, flags=["swapped_rest"], swap_with=came["date"],
+                            note="راحته انتقلت لهذا اليوم بدل " + _day_name(came["date"]))
+    return days
+
+
 def compute(employees, start, end, now=None):
-    ctx = Context(start, end, employees)
+    start, end = labor.d(start), labor.d(end)
+    flex = bool(db.get_settings().get("flexible_rest_day"))
+    lo, hi = start, end
+    if flex:
+        # Swaps are settled per Sun–Sat week, so look at whole weeks and trim afterwards.
+        lo = start - timedelta(days=(start.weekday() + 1) % 7)
+        hi = end + timedelta(days=(5 - end.weekday()) % 7)
+    ctx = Context(lo, hi, employees)
     out = {}
+    a, b = start.isoformat(), end.isoformat()
     for emp in ctx.employees:
-        out[emp["id"]] = [compute_day(ctx, emp, day, now) for day in labor.daterange(ctx.start, ctx.end)]
+        days = [compute_day(ctx, emp, day, now) for day in labor.daterange(ctx.start, ctx.end)]
+        if flex and not emp.get("attendance_exempt"):
+            days = _swap_rest_days(ctx, emp, days, now)
+        out[emp["id"]] = [r for r in days if a <= r["date"] <= b]
     return out
 
 

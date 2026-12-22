@@ -263,6 +263,7 @@ DEFAULT_SETTINGS = {
     "adms_lock_ip": True,           # quarantine device punches that arrive from a new IP until approved
     "ramadan_start": "",
     "ramadan_end": "",
+    "flexible_rest_day": False,     # a rest day worked + a work day missed in the same week is a swap (Malfa turns it on)
     "mobile_punch": False,          # employees may punch from their phone on the employee site
     "mobile_punch_lat": "",         # café location; a phone punch counts only within the radius below
     "mobile_punch_lng": "",

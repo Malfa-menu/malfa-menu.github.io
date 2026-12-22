@@ -1353,7 +1353,7 @@ EDITABLE = {"company_name_ar": str, "company_name_en": str, "cycle_start_day": i
             "std_daily_hours": float, "day_boundary_hour": int, "grace_late_minutes": int, "grace_early_minutes": int,
             "late_deduction": bool, "early_leave_deduction": bool, "ot_rest_days": bool, "ot_after_shift": bool,
             "ot_after_shift_min_minutes": int, "doc_alert_days": int, "contract_alert_days": int, "adms_timezone": int,
-            "ramadan_start": str, "ramadan_end": str, "tracking_start": str, "pay_structural_ot": bool,
+            "ramadan_start": str, "ramadan_end": str, "tracking_start": str, "pay_structural_ot": bool, "flexible_rest_day": bool,
             "daily_max_hours": float, "weekly_max_hours": float, "ramadan_daily_hours": float, "ramadan_weekly_hours": float,
             "annual_leave_basis": str, "adms_lock_ip": bool}
 LIMITS = {"cycle_start_day": (1, 28), "pay_day": (1, 31), "day_divisor": (28, 31), "std_daily_hours": (4, 12),
