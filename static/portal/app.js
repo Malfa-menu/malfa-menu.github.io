@@ -79,6 +79,23 @@
     mp_timeout: ["تحديد الموقع أخذ وقت طويل. حاول مرة ثانية قرب الباب أو الشباك", "Getting your location took too long. Try again near a door or window"],
     mp_insecure: ["البصمة تحتاج الرابط الآمن. افتح الموقع من {0}", "Punching needs the secure link. Open {0}"],
     mp_from_phone: ["من الجوال", "from phone"],
+    mp_how: ["طريقة تفعيل الموقع", "How to turn on location"],
+    mp_ios: [["الإعدادات ← الخصوصية والأمان ← خدمات الموقع: تأكد إنها شغالة.",
+              "في نفس الصفحة انزل لـ \"مواقع Safari\" واختر \"أثناء استخدام التطبيق\"، وفعّل \"الموقع الدقيق\".",
+              "الإعدادات ← التطبيقات ← Safari ← الموقع: اختر \"اسأل\" أو \"السماح\".",
+              "في Safari على هذي الصفحة: اضغط زر إعدادات الصفحة جنب الرابط ← إعدادات موقع الويب ← الموقع ← السماح.",
+              "حدّث الصفحة واضغط البصمة مرة ثانية، وإذا سألك وافق."],
+             ["Settings → Privacy & Security → Location Services: make sure it is on.",
+              "On the same screen, open \"Safari Websites\", choose \"While Using the App\" and turn on \"Precise Location\".",
+              "Settings → Apps → Safari → Location: choose \"Ask\" or \"Allow\".",
+              "In Safari on this page: tap the page settings button next to the address → Website Settings → Location → Allow.",
+              "Reload the page and tap the punch button again; allow it if asked."]],
+    mp_android: [["اسحب من أعلى الشاشة وشغّل \"الموقع\".",
+                  "في كروم اضغط على الأيقونة جنب الرابط ← الأذونات ← الموقع ← السماح.",
+                  "حدّث الصفحة واضغط البصمة مرة ثانية، وإذا سألك وافق."],
+                 ["Swipe down from the top of the screen and turn on Location.",
+                  "In Chrome, tap the icon next to the address → Permissions → Location → Allow.",
+                  "Reload the page and tap the punch button again; allow it if asked."]],
   };
   let lang = localStorage.getItem("mhr_lang") || "ar";
   const t = (k, ...a) => { let s = (T[k] || [k, k])[lang === "en" ? 1 : 0]; a.forEach((v, i) => { s = s.replace(`{${i}}`, v); }); return s; };
@@ -362,10 +379,19 @@
       }, (err) => {
         busy(false, t(err.code === 1 ? "mp_denied" : err.code === 3 ? "mp_timeout" : "mp_unavail"));
         status.classList.add("err");
+        if (err.code === 1 || err.code === 2) showHelp();
       }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
     });
+    // Location refused or off: the steps for this kind of phone, opened right away.
+    const help = h("div");
+    const showHelp = () => {
+      const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      const steps = (T[ios ? "mp_ios" : "mp_android"] || [[], []])[lang === "en" ? 1 : 0];
+      clear(help).appendChild(h("details", { class: "mp-help", open: true }, h("summary", { text: t("mp_how") }),
+        h("ol", null, steps.map((x) => h("li", { text: x })))));
+    };
     return h("section", { class: "mp-card" },
-      h("div", { class: "mp-head" }, icon("pin"), h("span", { text: t("mp_title") })), btn, status);
+      h("div", { class: "mp-head" }, icon("pin"), h("span", { text: t("mp_title") })), btn, status, help);
   }
 
   // ------------------------------------------------------------ attendance

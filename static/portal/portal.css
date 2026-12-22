@@ -58,6 +58,9 @@ body { font-size: 17px; }
 @media (prefers-reduced-motion: reduce) { .mp-btn.busy .ico { animation: none; } .mp-btn:active { transform: none; } }
 .mp-status { font-size: 13px; color: var(--label-2); margin: 9px 2px 0; line-height: 1.45; }
 .mp-status.err { color: var(--red); }
+.mp-help { margin: 10px 2px 0; font-size: 13.5px; line-height: 1.55; color: var(--label); }
+.mp-help summary { font-weight: 600; color: var(--tint); cursor: pointer; }
+.mp-help ol { margin: 8px 0 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 6px; }
 
 .actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0 6px; }
 .actions button { border: 0; background: var(--card); border-radius: 16px; padding: 12px 4px 10px; display: flex; flex-direction: column;
