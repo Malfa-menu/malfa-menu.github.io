@@ -12,7 +12,7 @@
     upcoming: ["لم يبدأ دوامه", ""], in_progress: ["على رأس العمل", "ok"], off: ["راحة", ""], off_worked: ["داوم يوم راحته", "info"],
     holiday: ["إجازة رسمية", "adobe"], holiday_worked: ["داوم في إجازة رسمية", "info"], leave: ["إجازة", "info"],
     missing_punch: ["بصمة ناقصة", "warn"], excused: ["غياب بعذر", ""], not_employed: ["—", ""], untracked: ["قبل بدء التتبع", ""],
-    unscheduled: ["بدون جدول", "warn"],
+    unscheduled: ["بدون جدول", "warn"], exempt: ["معفى من البصمة", ""],
   };
   const REQ_ST = { pending: ["بانتظار القرار", "warn"], approved: ["مقبول", "ok"], rejected: ["مرفوض", "bad"], cancelled: ["ملغي", ""],
     paid_off: ["مسددة", "ok"], pending_colleague: ["بانتظار الزميل", "warn"], pending_admin: ["بانتظار الإدارة", "warn"], declined: ["رفضه الزميل", "bad"] };
@@ -344,7 +344,7 @@
         for (const p of r.punches) track.appendChild(h("div", { class: "tl-tick", style: { right: pos(p, d.date) + "%" }, title: time(p) }));
       }
       if (nowPct > 0 && nowPct < 100) track.appendChild(h("div", { class: "tl-now", style: { right: nowPct + "%" } }));
-      const sub = r.shift_name ? `${r.shift_name} ${time(r.start)} – ${time(r.end)}` : (r.status === "leave" ? leaveName(r.leave_type) : r.status === "unscheduled" ? "بدون جدول" : "راحة");
+      const sub = r.shift_name ? `${r.shift_name} ${time(r.start)} – ${time(r.end)}` : (r.status === "leave" ? leaveName(r.leave_type) : r.status === "unscheduled" ? "بدون جدول" : r.status === "exempt" ? "معفى من البصمة" : "راحة");
       tl.append(h("div", { class: "tl-name" }, h("a", { href: `#/employees/${r.employee_id}`, text: r.name }),
           r.health_expired ? h("span", { class: "hb", text: "شهادة صحية منتهية" }) : null, h("small", { text: sub })),
         track, h("div", { class: "tl-status" }, dayStatus(r)));
@@ -479,6 +479,8 @@
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "is_saudi", checked: !!e.is_saudi }), "سعودي الجنسية"),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "is_muslim", checked: e.is_muslim !== 0 && e.is_muslim !== false }),
           "مسلم (تنطبق عليه ساعات رمضان المخفضة، المادة 98)"),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "attendance_exempt", checked: !!e.attendance_exempt }),
+          "معفى من البصمة والدوام (مدير): ما ينحسب عليه غياب ولا تأخير ولا أوفر تايم"),
         h("label", { class: "check" }, h("input", { type: "checkbox", name: "mobile_punch", checked: e.mobile_punch !== 0 && e.mobile_punch !== false }),
           "يقدر يبصم من جواله (لما تكون البصمة من الجوال مفعلة في الإعدادات)"))),
       h("fieldset", null, h("legend", { text: "العقد" }), h("div", { class: "grid" },

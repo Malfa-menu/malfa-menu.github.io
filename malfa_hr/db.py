@@ -297,6 +297,7 @@ MIGRATIONS = [
     ("punches", "ip", "TEXT"),
     ("device_commands", "attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("employees", "mobile_punch", "INTEGER NOT NULL DEFAULT 1"),
+    ("employees", "attendance_exempt", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 

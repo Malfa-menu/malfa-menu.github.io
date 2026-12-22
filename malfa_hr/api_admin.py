@@ -362,6 +362,8 @@ def read_employee(b, existing=None):
         data["gender"] = choice(b, "gender", ["M", "F"], "M")
     if "is_saudi" in b or existing is None:
         data["is_saudi"] = 1 if b.get("is_saudi") in (True, 1, "1", "true") else 0
+    if "attendance_exempt" in b or existing is None:
+        data["attendance_exempt"] = 1 if b.get("attendance_exempt") in (True, 1, "1", "true") else 0
     if "mobile_punch" in b or existing is None:
         data["mobile_punch"] = 0 if b.get("mobile_punch") in (False, 0, "0", "false") else 1
     if "is_muslim" in b or existing is None:
@@ -388,7 +390,7 @@ def read_employee(b, existing=None):
     if "end_reason" in data and data["end_reason"] and data["end_reason"] not in labor.END_REASONS:
         raise HTTPError(400, "سبب انتهاء غير معروف")
     merged = dict(existing or {}, **data)
-    if existing is None and not json.loads(data.get("default_week") or "{}"):
+    if existing is None and not data.get("attendance_exempt") and not json.loads(data.get("default_week") or "{}"):
         raise HTTPError(400, "حدد أيام دوام الموظف في الجدول الأسبوعي (يوم واحد على الأقل)")
     if merged.get("status") == "inactive" and not merged.get("end_date"):
         raise HTTPError(400, "حدد تاريخ آخر يوم عمل قبل إنهاء الخدمة")
@@ -1476,7 +1478,7 @@ def compliance_checks():
         if not wk:
             out.append({"level": "info", "article": "", "employee_id": e["id"],
                         "text": f"{e['name_ar']}: ما له جدول أسبوعي، فما راح يُحسب له غياب أو تأخير"})
-        if not e["device_pin"] and not attendance.mobile_allowed(e, st):
+        if not e["device_pin"] and not attendance.mobile_allowed(e, st) and not e.get("attendance_exempt"):
             out.append({"level": "info", "article": "", "employee_id": e["id"],
                         "text": f"{e['name_ar']}: ما له رقم بصمة، بصماته ما راح تنربط فيه"})
         if not e["iban"]:

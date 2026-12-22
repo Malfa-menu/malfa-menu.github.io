@@ -67,7 +67,8 @@ def manual_pin(emp):
 
 def mobile_allowed(emp, settings=None):
     s = settings or db.get_settings()
-    return bool(s.get("mobile_punch")) and bool(emp.get("mobile_punch", 1)) and emp.get("status", "active") == "active"
+    return (bool(s.get("mobile_punch")) and bool(emp.get("mobile_punch", 1)) and not emp.get("attendance_exempt")
+            and emp.get("status", "active") == "active")
 
 
 def week_of(emp):
@@ -175,6 +176,10 @@ def compute_day(ctx, emp, day, now=None):
         return rec
     if s.get("tracking_start") and iso < s["tracking_start"]:
         rec["status"] = "untracked"
+        return rec
+    if emp.get("attendance_exempt") and (emp["id"], iso) not in ctx.leaves:
+        # Managers outside fingerprint attendance: no schedule, no absence, no lateness, no overtime.
+        rec["status"] = "exempt"
         return rec
     shift, src, cover = ctx.scheduled(emp, day)
     stamps = _dedupe(ctx.stamps(emp, iso))
@@ -336,7 +341,7 @@ def summarize(days):
           "leave": 0, "off": 0, "off_worked": 0, "missing_punch": 0, "excused": 0, "unscheduled": 0}
     for r in days:
         st = r["status"]
-        if st in ("present", "late", "in_progress", "untracked"):
+        if st in ("present", "late", "in_progress", "untracked", "exempt"):
             sm["present"] += 1
         if st == "absent":
             sm["absent"] += 1

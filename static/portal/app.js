@@ -23,7 +23,7 @@
     st_upcoming: ["ما بدأ الدوام", "Not started"], st_in_progress: ["على رأس العمل", "On shift"], st_off: ["راحة", "Day off"],
     st_off_worked: ["داومت يوم راحتك", "Worked on day off"], st_holiday: ["إجازة رسمية", "Public holiday"], st_holiday_worked: ["داومت في إجازة رسمية", "Worked on holiday"],
     st_leave: ["إجازة", "Leave"], st_missing_punch: ["بصمة ناقصة", "Missing punch"], st_excused: ["غياب بعذر", "Excused"], st_not_employed: ["—", "—"], st_untracked: ["—", "—"],
-    st_unscheduled: ["بدون جدول", "No schedule"],
+    st_unscheduled: ["بدون جدول", "No schedule"], st_exempt: ["معفى من البصمة", "Exempt from punching"],
     prev: ["الدورة السابقة", "Previous cycle"], next: ["الدورة التالية", "Next cycle"], late_by: ["تأخير {0}", "Late {0}"], ot_by: ["أوفر تايم {0}", "OT {0}"],
     early_by: ["خروج مبكر {0}", "Left early {0}"],
     missing_note: ["عندك بصمة ناقصة. اضغط على اليوم وأرسل طلب تصحيح.", "You have a missing punch. Tap the day to send a correction."],

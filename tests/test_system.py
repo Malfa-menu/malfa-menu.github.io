@@ -665,3 +665,26 @@ class T6MobilePunch(Base):
         r = urllib.request.Request(f"http://127.0.0.1:{self.port}/admin", headers={"X-Forwarded-Proto": "https"})
         with urllib.request.urlopen(r) as resp:
             self.assertEqual(resp.status, 200)
+
+
+class T7Exempt(Base):
+    """A manager outside fingerprint attendance: no schedule needed, never absent, no punch button."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+
+    def test_exempt_manager(self):
+        st, e = self.admin.call("POST", "/api/admin/employees", {
+            "emp_no": "7801", "name_ar": "مدير", "hire_date": "2026-01-01", "basic": 5000, "attendance_exempt": True})
+        self.assertEqual(st, 200, e)     # no weekly schedule required
+        st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-20&end=2026-11-24&employee_id={e['id']}")
+        days = d["employees"][0]["days"]
+        self.assertTrue(all(x["status"] == "exempt" and not x["flags"] for x in days if x["date"] >= "2026-11-20"), days)
+        self.assertEqual(d["employees"][0]["summary"]["absent"], 0)
+        self.assertEqual(d["employees"][0]["summary"]["unscheduled"], 0)
+        emp = db.q1("SELECT * FROM employees WHERE id=?", (e["id"],))
+        self.assertFalse(attendance.mobile_allowed(emp, dict(db.get_settings(), mobile_punch=True)))
+        # Turning it off brings the schedule back into play.
+        st, _ = self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"attendance_exempt": False})
+        self.assertEqual(st, 200)
+        st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-24&end=2026-11-24&employee_id={e['id']}")
+        self.assertEqual(d["employees"][0]["days"][0]["status"], "unscheduled")
