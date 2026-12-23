@@ -37,7 +37,7 @@ def login(req):
         security.ip_throttle.fail(ipkey)
         raise HTTPError(401, "بيانات الدخول غير صحيحة | Wrong login details")
     security.throttle.ok(key)
-    req.cookie("mhr_emp", security.create_session("employee", e["id"]), 30 * 24 * 3600)
+    req.cookie("mhr_emp", security.create_session("employee", e["id"]), security.SESSION_HOURS["employee"] * 3600)
     db.audit(f"employee:{e['emp_no']}", "portal.login", "employee", e["id"], {"ip": req.ip})
     return {"ok": True, "must_change_pin": bool(e["must_change_pin"]), "lang": e["lang"]}
 

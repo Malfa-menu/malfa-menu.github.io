@@ -98,6 +98,9 @@ def authenticate(req, auth, path):
             raise HTTPError(401, "سجّل الدخول | Please sign in")
         if user["must_change_pin"] and path not in OPEN_DURING_CHANGE:
             raise HTTPError(403, "غيّر الرمز أولًا | Change your PIN first")
+        tok = req.cookies.get("mhr_emp")
+        if security.renew_session("employee", tok):
+            req.cookie("mhr_emp", tok, security.SESSION_HOURS["employee"] * 3600)
         req.user = user
     elif auth == "bridge":
         tok = (req.headers.get("Authorization") or "").replace("Bearer ", "").strip()

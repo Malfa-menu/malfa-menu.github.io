@@ -743,3 +743,27 @@ class T8FlexibleRest(Base):
         db.set_setting("flexible_rest_day", False)
         r = self.week(a)
         self.assertEqual((r["2026-11-22"]["status"], r["2026-11-25"]["status"]), ("off_worked", "absent"))
+
+
+class T9StaySignedIn(Base):
+    """Employees sign in once: the session moves forward while it is used; a PIN reset still ends it."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+
+    def test_sliding_session(self):
+        st, e = self.admin.call("POST", "/api/admin/employees", {
+            "emp_no": "7901", "name_ar": "دائم", "hire_date": "2026-01-01", "basic": 3000, "default_week": {"0": 1}})
+        c = Client(f"http://127.0.0.1:{self.port}")
+        st, d = c.call("POST", "/api/portal/login", {"login": "7901", "pin": e["pin"]})
+        self.assertEqual(st, 200, d)
+        c.call("POST", "/api/portal/pin", {"current": e["pin"], "new": "135791"})
+        row = db.q1("SELECT * FROM sessions WHERE kind='employee' AND user_id=? ORDER BY rowid DESC", (e["id"],))
+        self.assertGreater(row["expires_at"], "2027-11-01")        # about a year from MALFA_NOW (2026-11-25)
+        db.x("UPDATE sessions SET expires_at='2026-12-01 00:00:00' WHERE token_hash=?", (row["token_hash"],))
+        st, d = c.call("GET", "/api/portal/home")
+        self.assertEqual(st, 200, d)
+        self.assertGreater(db.q1("SELECT expires_at FROM sessions WHERE token_hash=?", (row["token_hash"],))["expires_at"], "2027-11-01")
+        # Reset PIN from the dashboard: signed out everywhere.
+        self.admin.call("POST", f"/api/admin/employees/{e['id']}/reset-pin", {})
+        st, d = c.call("GET", "/api/portal/home")
+        self.assertEqual(st, 401)

@@ -9,7 +9,10 @@ from datetime import timedelta
 from . import db
 
 ITERATIONS = 240_000
-SESSION_HOURS = {"admin": 12, "employee": 24 * 30}
+SESSION_HOURS = {"admin": 12, "employee": 24 * 365}
+# An employee signs in once on a phone: every visit pushes the year forward (at most once a day).
+# Deactivating the employee or resetting their PIN still signs every device out.
+RENEW_EVERY = {"employee": timedelta(days=1)}
 
 
 def hash_secret(secret: str) -> str:
@@ -48,6 +51,21 @@ def session_user(kind: str, token: str):
     if not r or r["expires_at"] < db.now_s():
         return None
     return r["user_id"]
+
+
+def renew_session(kind: str, token: str) -> bool:
+    """Push a used session's expiry forward. True when it moved, so the caller refreshes the cookie too."""
+    if kind not in RENEW_EVERY or not token:
+        return False
+    r = db.q1("SELECT expires_at FROM sessions WHERE token_hash=? AND kind=?", (_token_hash(token), kind))
+    new = db.now() + timedelta(hours=SESSION_HOURS[kind])
+    if not r or new.strftime("%Y-%m-%d %H:%M:%S") < r["expires_at"]:
+        return False
+    from datetime import datetime
+    if new - datetime.strptime(r["expires_at"], "%Y-%m-%d %H:%M:%S") < RENEW_EVERY[kind]:
+        return False
+    db.x("UPDATE sessions SET expires_at=? WHERE token_hash=?", (new.strftime("%Y-%m-%d %H:%M:%S"), _token_hash(token)))
+    return True
 
 
 def end_session(token: str):

@@ -40,7 +40,13 @@ body { font-size: 17px; }
 
 /* quick actions */
 /* punch from the phone */
-.mp-card { background: var(--card); border-radius: 20px; padding: 14px 14px 12px; margin-top: 12px; }
+.mp-card { background: var(--card); border-radius: 20px; padding: 14px 14px 12px; margin-bottom: 12px; }
+.hs-card { background: var(--card); border-radius: 20px; padding: 14px 16px; margin-bottom: 12px; font-size: 14px; line-height: 1.55; }
+.hs-head { display: flex; align-items: center; gap: 8px; font-size: 15.5px; }
+.hs-mark { width: 20px; height: 20px; color: var(--brand); flex: none; }
+.hs-sub { color: var(--label-2); margin: 6px 0 8px; font-size: 13.5px; }
+.hs-card ol { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 4px; }
+.hs-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .mp-head { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--label-2); margin-bottom: 10px; }
 .mp-head .ico { width: 16px; height: 16px; color: var(--brand); }
 .mp-btn { width: 100%; min-height: 60px; border: 0; border-radius: 16px; color: #fff; font: inherit; font-size: 19px; font-weight: 700;
@@ -58,6 +64,10 @@ body { font-size: 17px; }
 @media (prefers-reduced-motion: reduce) { .mp-btn.busy .ico { animation: none; } .mp-btn:active { transform: none; } }
 .mp-status { font-size: 13px; color: var(--label-2); margin: 9px 2px 0; line-height: 1.45; }
 .mp-status.err { color: var(--red); }
+.mp-perm { font-size: 13px; margin: 6px 2px 0; line-height: 1.45; }
+.mp-perm:empty { display: none; }
+.mp-perm.granted { color: var(--green-text); }
+.mp-perm.denied { color: var(--red); font-weight: 600; }
 .mp-help { margin: 10px 2px 0; font-size: 13.5px; line-height: 1.55; color: var(--label); }
 .mp-help summary { font-weight: 600; color: var(--tint); cursor: pointer; }
 .mp-help ol { margin: 8px 0 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 6px; }

@@ -80,6 +80,16 @@
     mp_insecure: ["البصمة تحتاج الرابط الآمن. افتح الموقع من {0}", "Punching needs the secure link. Open {0}"],
     mp_from_phone: ["من الجوال", "from phone"],
     mp_how: ["طريقة تفعيل الموقع", "How to turn on location"],
+    hs_title: ["خلّ ملفى على شاشتك الرئيسية", "Put Malfa on your home screen"],
+    hs_sub: ["تفتحها مثل التطبيق وتبصم بضغطة. أول مرة تفتحها من الأيقونة تدخل رقمك ورمزك مرة وحدة، وبعدها تبقى داخل.",
+             "Open it like an app and punch in one tap. The first time you open it from the icon, sign in once; after that you stay signed in."],
+    hs_ios: [["اضغط زر المشاركة في Safari (المربع اللي فيه سهم لفوق).", "اختر \"إضافة إلى الشاشة الرئيسية\".", "اضغط \"إضافة\"."],
+             ["Tap Share in Safari (the square with an arrow).", "Choose \"Add to Home Screen\".", "Tap \"Add\"."]],
+    hs_android: [["اضغط ⋮ فوق في كروم.", "اختر \"إضافة إلى الشاشة الرئيسية\" أو \"تثبيت التطبيق\".", "اضغط \"إضافة\"."],
+                 ["Tap ⋮ at the top of Chrome.", "Choose \"Add to Home screen\" or \"Install app\".", "Tap \"Add\"."]],
+    hs_install: ["أضفها الحين", "Add it now"], hs_done: ["تم، لا تذكرني", "Done, don't remind me"],
+    mp_ok: ["الموقع مسموح، تقدر تبصم", "Location is allowed, you can punch"],
+    mp_blocked: ["الجوال رافض يعطي الموقع لهذي الصفحة، فالبصمة ما راح تشتغل لين تفعّله", "Your phone is blocking location for this page, so punching won't work until you allow it"],
     mp_ios: [["الإعدادات ← الخصوصية والأمان ← خدمات الموقع: تأكد إنها شغالة.",
               "في نفس الصفحة انزل لـ \"مواقع Safari\" واختر \"أثناء استخدام التطبيق\"، وفعّل \"الموقع الدقيق\".",
               "الإعدادات ← التطبيقات ← Safari ← الموقع: اختر \"اسأل\" أو \"السماح\".",
@@ -336,8 +346,9 @@
     const ann = d.announcements.length ? [sec(t("announcements")), h("div", { class: "list" }, d.announcements.map((a) =>
       row({ cls: "with-tile" }, tile("bell", "var(--red)"), main(a.title, a.body))))] : [];
     return page(t("hello", first), date(d.date, { weekday: "long", day: "numeric", month: "long" }),
-      widget,
       punchCard,
+      homeScreenCard(),
+      widget,
       d.incoming_swaps ? h("div", { class: "banner" }, icon("swap"), h("span", { text: t("swap_incoming", d.incoming_swaps) }), h("a", { href: "#/requests?tab=swaps", text: t("view") })) : null,
       sm.missing_punch ? h("div", { class: "banner" }, icon("alert"), h("span", { text: t("missing_note") }), h("a", { href: "#/attendance", text: t("view") })) : null,
       actions,
@@ -353,7 +364,31 @@
       docs, ann, a2hsHint());
   }
 
+  // Once, until dismissed: how to keep the site as an app icon. Hidden when already opened from the icon.
+  let installEvent = null;
+  window.addEventListener("beforeinstallprompt", (ev) => { ev.preventDefault(); installEvent = ev; });
+  function homeScreenCard() {
+    const standalone = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem("mhr_hs_done") === "1"; } catch (e) { /* storage off */ }
+    if (standalone || dismissed) return null;
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const steps = T[ios ? "hs_ios" : "hs_android"][lang === "en" ? 1 : 0];
+    const card = h("section", { class: "hs-card" },
+      h("div", { class: "hs-head" }, U.mark("hs-mark"), h("b", { text: t("hs_title") })),
+      h("p", { class: "hs-sub", text: t("hs_sub") }),
+      h("ol", null, steps.map((x) => h("li", { text: x }))),
+      h("div", { class: "hs-actions" },
+        !ios && installEvent ? h("button", { class: "btn primary sm", type: "button", text: t("hs_install"), onclick: async () => {
+          installEvent.prompt(); await installEvent.userChoice.catch(() => null); installEvent = null; done();
+        } }) : null,
+        h("button", { class: "btn sm", type: "button", text: t("hs_done"), onclick: () => done() })));
+    const done = () => { try { localStorage.setItem("mhr_hs_done", "1"); } catch (e) { /* storage off */ } card.remove(); };
+    return card;
+  }
+
   // Punch from the phone: the location is read once, at the moment of the punch, and the server decides.
+  let askedLocation = false;
   function mobilePunchCard(mp) {
     const out = mp.next === "out";
     const status = h("p", { class: "mp-status", role: "status", "aria-live": "polite", text: mp.last ? t("mp_last", time(mp.last)) : t("mp_hint") });
@@ -366,7 +401,7 @@
       }
       busy(true, t("mp_locating"));
       navigator.geolocation.getCurrentPosition(async (pos) => {
-        busy(true, t("mp_sending"));
+        busy(true, t("mp_sending")); setPerm("granted");
         try {
           const r = await api("POST", "/api/portal/punch", { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
           toast(t(r.kind === "out" ? "mp_done_out" : "mp_done_in", time(r.ts)));
@@ -379,7 +414,7 @@
       }, (err) => {
         busy(false, t(err.code === 1 ? "mp_denied" : err.code === 3 ? "mp_timeout" : "mp_unavail"));
         status.classList.add("err");
-        if (err.code === 1 || err.code === 2) showHelp();
+        if (err.code === 1) setPerm("denied"); else if (err.code === 2) showHelp();
       }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
     });
     // Location refused or off: the steps for this kind of phone, opened right away.
@@ -390,8 +425,24 @@
       clear(help).appendChild(h("details", { class: "mp-help", open: true }, h("summary", { text: t("mp_how") }),
         h("ol", null, steps.map((x) => h("li", { text: x })))));
     };
+    // Ask for location as soon as the home screen opens, so the phone shows its "allow" prompt before the first punch.
+    const perm = h("p", { class: "mp-perm", role: "status" });
+    const setPerm = (state) => {
+      perm.className = "mp-perm " + state;
+      perm.textContent = state === "granted" ? t("mp_ok") : state === "denied" ? t("mp_blocked") : "";
+      if (state === "denied") showHelp(); else if (state === "granted") clear(help);
+    };
+    const ask = () => navigator.geolocation.getCurrentPosition(() => setPerm("granted"),
+      (err) => setPerm(err.code === 1 ? "denied" : ""), { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
+    if (window.isSecureContext && navigator.geolocation) {
+      const q = navigator.permissions && navigator.permissions.query ? navigator.permissions.query({ name: "geolocation" }) : Promise.reject();
+      q.then((st) => {
+        st.onchange = () => setPerm(st.state);
+        if (st.state === "prompt") { if (!askedLocation) { askedLocation = true; ask(); } } else setPerm(st.state);
+      }).catch(() => { if (!askedLocation) { askedLocation = true; ask(); } });
+    }
     return h("section", { class: "mp-card" },
-      h("div", { class: "mp-head" }, icon("pin"), h("span", { text: t("mp_title") })), btn, status, help);
+      h("div", { class: "mp-head" }, icon("pin"), h("span", { text: t("mp_title") })), btn, status, perm, help);
   }
 
   // ------------------------------------------------------------ attendance
