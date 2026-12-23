@@ -97,7 +97,7 @@
                   "Reload the page and tap the punch button again; allow it if asked."]],
     // the shift card
     sc_before: ["شفتك {0}", "Shift at {0}"], sc_in: ["يبدأ بعد {0}", "Starts in {0}"],
-    sc_late: ["شفتك بدأ {0}", "Shift started {0}"], sc_ago: ["قبل {0}. ابصم دخولك الحين", "{0} ago. Punch in now"],
+    sc_late: ["شفتك بدأ {0}", "Shift started {0}"], sc_ago: ["قبل {0}. ابصم دخولك الحين", "{0} ago. Punch in now"], sc_now: ["ابصم دخولك الحين", "Punch in now"],
     sc_on: ["داخل من {0}", "In since {0}"], sc_left: ["باقي {0} على نهاية الشفت", "{0} left in your shift"], sc_sofar: ["اشتغلت {0}", "{0} so far"],
     sc_ends: ["شفتك ينتهي {0}", "Shift ends {0}"], sc_ended: ["شفتك خلص {0}", "Shift ended {0}"],
     sc_dont: ["لا تنسى تبصم خروجك", "Don't forget to punch out"], sc_lastout: ["آخر خروج مسجل {0}", "Last punch out {0}"],
@@ -284,7 +284,7 @@
       }
     });
     loginShell(h("h1", { class: "sr-only", text: lang === "en" ? "Malfa staff portal" : "ملفى: بوابة الموظفين" }),
-      h("img", { class: "login-logo", src: "/static/shared/brand/malfa-logo-primary-white.svg", alt: "", width: 132, height: 101 }), form);
+      h("img", { class: "login-logo", src: "/static/shared/brand/malfa-logo-primary-black.svg", alt: "", width: 132, height: 101 }), form);
     if (matchMedia("(hover: hover)").matches) (id.value ? pin.input : id).focus();
   }
 
@@ -495,7 +495,7 @@
     if (last) return set("done", t("sc_done"), t("sc_sum", time(first), time(last), mins(stamp(last) - stamp(first))), "link", t(on ? "p_again" : "p_back"));
     if (first) return set("on", t("sc_on", time(first)), on ? t("sc_left", mins(b - now)) : t("sc_sofar", mins(now - stamp(first))), "quiet", t("p_out"));
     if (on && now < a) return set("before", t("sc_before", hhmm(u.start)), t("sc_in", mins(a - now)), a - now <= SOON ? "main" : "quiet", t("p_in"));
-    if (on && now < b) return set("late", t("sc_late", hhmm(u.start)), t("sc_ago", mins(now - a)), "main", t("p_in"));
+    if (on && now < b) return set("late", t("sc_late", hhmm(u.start)), now - a < 60000 ? t("sc_now") : t("sc_ago", mins(now - a)), "main", t("p_in"));
     if (on) return set("missed", t("sc_missed"), t("sc_was", hhmm(u.start), hhmm(u.end)), "fix", t("p_fix"));
     if (u.leave) return set("leave", typeName(u.leave), next, "link", t("p_offin"));
     if (u.holiday) return set("holiday", u.holiday, next, "link", t("p_offin"));

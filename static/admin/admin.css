@@ -19,7 +19,6 @@
 .side-now .lit { fill: var(--brand); }
 .shell:has(.now-slab) .side-now { opacity: 0; pointer-events: none; }
 @media (max-height: 700px) { .side-now .palace { display: none; } }
-@media (prefers-color-scheme: dark) { .side-now .salwa { color: var(--cyan); opacity: .4; } }
 .side-foot { padding: 12px 12px 2px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; line-height: 1.6; font-weight: 500; border-top: 1px solid var(--sep); }
 .side-foot .btn { margin-inline-end: -8px; }
 
@@ -215,24 +214,20 @@ details[open] > summary::before { transform: rotate(45deg) translate(-2px, -2px)
 
 .settings fieldset { margin: 0; }
 
-/* login: the palace at night, and its windows come on */
-.login { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(380px, 1fr) minmax(0, 1.5fr); align-items: center; padding: 24px 6vw; background: #1F1F1F; color: #fff; position: relative; overflow: hidden; isolation: isolate; --focus: #00FFFF; }
+/* sign-in: the same gypsum as the pages behind it, and the palace's windows come on */
+.login { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(380px, 1fr) minmax(0, 1.5fr); align-items: center; padding: 24px 6vw; background: var(--bg); color: var(--label); position: relative; overflow: hidden; isolation: isolate; }
 .login > .palace { position: absolute; bottom: -5px; inset-inline-end: -3vw; width: 66vw; z-index: -1; }
-.login > .palace .salwa { opacity: .62; }
+.login > .palace .salwa { color: var(--label); opacity: .42; }
 .login-box { width: min(380px, 100%); display: flex; flex-direction: column; align-items: stretch; padding-bottom: 8vh; }
 .login-box h1 { margin: 0; line-height: 0; }
-.login-box .login-word { width: 176px; height: auto; color: #fff; }
-.login-box p { margin: 16px 0 34px; color: rgba(255, 255, 255, .72); font-size: 16px; }
+.login-box .login-word { width: 176px; height: auto; color: var(--label); }
+.login-box p { margin: 16px 0 34px; color: var(--label-2); font-size: 16px; }
 .login-box form { width: 100%; display: flex; flex-direction: column; gap: 14px; }
-.login-box .grid, .login-p .grid { background: rgba(255, 255, 255, .09); color: #fff; border-radius: 14px; }
+.login-box .grid { border-radius: 14px; }
 .login-box .grid > .field { min-height: 56px; grid-template-columns: 104px minmax(0, 1fr); }
-.login-box .grid > .field > span:first-child { color: rgba(255, 255, 255, .8); }
-.login-box .grid > .field input { color: #fff !important; background: transparent !important; box-shadow: none !important; text-align: start; caret-color: var(--cyan); }
-.login-box .grid input::placeholder { color: rgba(255, 255, 255, .62); }
-.login-box .grid > * + *::before { background: rgba(255, 255, 255, .14); }
-.login-box .grid > .field:focus-within { background: rgba(255, 255, 255, .07); }
-.login-box input:-webkit-autofill { -webkit-text-fill-color: #fff; transition: background-color 99999s; }
-.login-box .err { color: #FFA79C; font-size: 14px; min-height: 1.7em; margin: -4px 4px; }
+.login-box .grid > .field input { background: transparent !important; box-shadow: none !important; text-align: start; }
+.login-box input:-webkit-autofill { -webkit-text-fill-color: var(--label); transition: background-color 99999s; }
+.login-box .err { color: var(--red-text); font-size: 14px; min-height: 1.7em; margin: -4px 4px; }
 .login-box .err:empty { min-height: 0; margin: 0; }
 @media (max-width: 860px) {
   .login { grid-template-columns: 1fr; justify-items: center; align-items: start; padding: 15vh 20px 0; }
@@ -341,7 +336,6 @@ details[open] > summary::before { transform: rotate(45deg) translate(-2px, -2px)
 .now-slab h2 { font-size: 27px; max-width: 560px; }
 .now-missing { display: grid; gap: 10px; margin: 12px 0 4px; max-width: 640px; }
 .missing { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; padding: 10px 14px 10px 10px; border-radius: 14px; background: #303030; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .13); }
-@media (prefers-color-scheme: dark) { .missing { background: #1D1D1C; } }
 [dir=rtl] .missing { padding: 10px 14px 10px 10px; }
 .missing .person-id { flex: 1 1 190px; min-width: 0; line-height: 1.55; } .missing .person-id a { font-weight: 600; font-size: 16px; color: #FFB4A8; } .missing.soon .person-id a { color: #F0C274; } .missing.covered .person-id a { color: #fff; }
 .missing .person-id small { display: block; font-size: 13.5px; color: rgba(255, 255, 255, .74); }

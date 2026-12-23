@@ -2,7 +2,7 @@
    One idea: Salwa Palace lights a window for every person on duty. Orange means "lit": the one main action, where you are, who is in.
    Everything else is charcoal on gypsum white. Each screen may have one dark slab, and it answers that screen's question. */
 :root {
-  color-scheme: light dark;
+  color-scheme: only light;      /* the owner chose one look: no dark version, and phones must not make one */
   /* brand, fixed */
   --brand: #F15A24;          /* "lit": one main button, lit windows, the current place, the now line */
   --charcoal: #282828;
@@ -47,22 +47,6 @@
   /* motion */
   --ease: cubic-bezier(.32, .72, 0, 1);
   --t-1: .12s; --t-2: .22s; --t-3: .36s;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #171716; --card: #222221; --elev: #30302F; --thumb: #4B4B49; --off: #787570; --well: #2B2B2A; --slab: #0C0C0C; --bar: rgba(23, 23, 22, .86);
-    --label: #F3F2F0; --label-2: #AAA7A2; --label-3: #6B6965; --ph: #9F9C97;
-    --sep: rgba(255, 255, 255, .1); --fill: rgba(255, 255, 255, .06); --fill-2: rgba(255, 255, 255, .1); --fill-3: rgba(255, 255, 255, .24); --track: rgba(255, 255, 255, .08);
-    --ink: #F3F2F0; --on-ink: #1A1A1A; --tint: #F3F2F0; --tint-soft: rgba(255, 255, 255, .08); --focus: #00FFFF;
-    --green: #55B582; --green-soft: rgba(85, 181, 130, .16); --green-text: #7CCB9F;
-    --orange: #DBA545; --orange-soft: rgba(219, 165, 69, .15); --orange-text: #E8BD72;
-    --red: #E8695C; --red-soft: rgba(232, 105, 92, .16); --red-text: #F2948A;
-    --blue: #7F9FD0; --blue-soft: rgba(127, 159, 208, .17); --blue-text: #A3BCE2;
-    --indigo: #8E90EE; --teal: #6DB6C1; --purple: #BD92DE; --pink: #EC7F9B; --gray: #9A9792; --mint: #6CC5B9;
-    --brown: #B79A72; --brown-soft: rgba(183, 154, 114, .18); --brown-text: #CDB38E;
-    --shadow: 0 16px 40px -8px rgba(0, 0, 0, .7), 0 0 0 .5px rgba(255, 255, 255, .14);
-    --shadow-sheet: 0 32px 90px -12px rgba(0, 0, 0, .8), 0 0 0 .5px rgba(255, 255, 255, .12);
-  }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; }
@@ -283,7 +267,7 @@ tfoot td { border-top: 1px solid var(--sep); border-bottom: 0; font-weight: 600;
 .seg { display: inline-flex; background: var(--track); border-radius: var(--r-m); padding: 3px; gap: 0; flex-wrap: wrap; }
 .seg button { border: 0; background: transparent; padding: 4px 15px; border-radius: 7px; cursor: pointer; font-size: 14px; line-height: 1.6; font-weight: 500; color: var(--label-2); min-height: 32px; transition: background-color var(--t-2), color var(--t-1); }
 .seg button[aria-pressed=true] .n { color: inherit; }
-.seg button[aria-pressed=true] { background: var(--thumb, var(--elev)); color: var(--label); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.seg button[aria-pressed=true] { background: var(--elev); color: var(--label); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
 .seg .n { display: inline-block; margin-inline-start: 7px; font-variant-numeric: tabular-nums; color: var(--label-2); font-weight: 500; }
 
 /* sheets */
