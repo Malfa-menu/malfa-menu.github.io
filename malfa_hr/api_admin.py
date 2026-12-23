@@ -1313,26 +1313,111 @@ def payroll_export(req):
                     headers={"Content-Disposition": f"attachment; filename=malfa-payroll-{run['cycle_end']}.csv"})
 
 
+PAY_CATEGORIES = ["bonus", "allowance", "penalty", "damages", "consented", "court", "other"]
+
+
+def read_pay_item(b):
+    """One addition or deduction, checked the same way wherever it is entered."""
+    kind = choice(b, "kind", ["addition", "deduction"])
+    category = choice(b, "category", PAY_CATEGORIES, "bonus" if kind == "addition" else "other")
+    if (kind == "deduction") == (category in ("bonus", "allowance")):
+        category = "other"
+    ref = s(b, "reference", max_len=80)
+    note = s(b, "note", True, 280)
+    if category == "penalty" and not ref and "مرجع:" not in note:
+        raise HTTPError(400, "الجزاء يحتاج رقم أو تاريخ محضر التحقيق والإشعار الكتابي (المادة 71)")
+    return {"kind": kind, "category": category, "amount": payroll.r2(num(b, "amount", True, lo=0.01, hi=1_000_000)),
+            "note": (note + (f" — مرجع: {ref}" if ref else ""))[:280]}
+
+
+@route("PUT", "/api/admin/payroll/runs/{rid}/lines/{eid}", "admin")
+def payroll_edit_line(req):
+    """The owner's changes to one employee's pay: system figures replaced by hand, plus additions and deductions."""
+    b = req.json()
+    rid, eid = int(req.params["rid"]), int(req.params["eid"])
+    raw = b.get("overrides") or {}
+    if not isinstance(raw, dict):
+        raise HTTPError(400, "البيانات المرسلة غير صالحة")
+    overrides = {}
+    for field, o in raw.items():
+        rule = payroll.OVERRIDABLE.get(field)
+        if not rule:
+            raise HTTPError(400, f"بند غير معروف: {field}")
+        if o is None:
+            overrides[field] = None
+        elif not isinstance(o, dict):
+            raise HTTPError(400, "البيانات المرسلة غير صالحة")
+        elif o.get("qty") not in (None, "") and rule.get("qty"):
+            overrides[field] = {"qty": round(num(o, "qty", True, lo=0, hi=31 if rule["qty"] == "days" else 400), 4)}
+        else:
+            overrides[field] = {"amount": payroll.r2(num(o, "amount", True, lo=0, hi=1_000_000))}
+    items = b.get("items")
+    if items is not None:
+        if not isinstance(items, list) or len(items) > 40 or not all(isinstance(x, dict) for x in items):
+            raise HTTPError(400, "البيانات المرسلة غير صالحة")
+        out = []
+        for x in items:
+            old = db.q1("SELECT * FROM pay_adjustments WHERE id=? AND employee_id=?", (int(num(x, "id")), eid)) if x.get("id") else None
+            if old and old["category"] == "retro":   # written by the system: the amount may change, not what it is
+                out.append({"kind": old["kind"], "category": "retro", "note": old["note"],
+                            "amount": payroll.r2(num(x, "amount", True, lo=0.01, hi=1_000_000)), "id": old["id"]})
+            else:
+                out.append({**read_pay_item(x), "id": int(num(x, "id")) if x.get("id") else None})
+        items = out
+    if overrides.get("advance") and overrides["advance"]["amount"] > 0:
+        line = db.q1("SELECT data FROM payroll_lines WHERE run_id=? AND employee_id=?", (rid, eid))
+        left = json.loads(line["data"]).get("advance_balance", 0) if line else 0
+        if overrides["advance"]["amount"] > left + 0.005:
+            raise HTTPError(400, f"المتبقي على الموظف من السلف {left:,.2f} فقط" if left else "ما على الموظف سلف قائمة. سجّلها أول من الطلبات")
+    try:
+        line = payroll.save_line(rid, eid, overrides, items, s(b, "note", max_len=200), actor(req))
+    except payroll.PayrollError as ex:
+        raise HTTPError(400, str(ex))
+    return {"ok": True, "line": line}
+
+
+@route("GET", "/api/admin/payroll/runs/{rid}/export.{ext}", "admin")
+def payroll_export_office(req):
+    from urllib.parse import quote
+    from . import payroll_export
+    ext = req.params["ext"]
+    kinds = {"xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", payroll_export.to_xlsx),
+             "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", payroll_export.to_docx)}
+    if ext not in kinds:
+        raise HTTPError(404, "غير موجود")
+    run = payroll.get_run(int(req.params["rid"]))
+    if not run:
+        raise HTTPError(404, "المسير غير موجود")
+    ctype, build = kinds[ext]
+    data = build(run, db.get_settings())
+    db.audit(actor(req), "payroll.export", "payroll_run", run["id"], {"format": ext})
+    name = f"مسير رواتب ملفى {run['cycle_end']}.{ext}"
+    return Response(data, content_type=ctype, headers={
+        "Content-Disposition": f"attachment; filename=malfa-payroll-{run['cycle_end']}.{ext}; filename*=UTF-8''{quote(name)}"})
+
+
 @route("POST", "/api/admin/pay-adjustments", "admin")
 def pay_adjust(req):
+    """The same addition or deduction for one employee, or for everyone in the run (`employee_id`: "all")."""
     b = req.json()
-    e = get_emp(int(num(b, "employee_id", True)))
     cend = payroll.cycle_by_end(iso(b, "cycle_end", True))[1].isoformat()
-    run = db.q1("SELECT status FROM payroll_runs WHERE cycle_end=?", (cend,))
+    run = db.q1("SELECT id, status FROM payroll_runs WHERE cycle_end=?", (cend,))
     if run and run["status"] != "draft":
         raise HTTPError(400, "مسير هذه الدورة معتمد. أعد فتحه أولًا")
-    kind = choice(b, "kind", ["addition", "deduction"])
-    category = choice(b, "category", ["bonus", "allowance", "penalty", "damages", "consented", "court", "other"],
-                      "bonus" if kind == "addition" else "other")
-    if kind == "deduction" and category in ("bonus", "allowance"):
-        category = "other"
-    if kind == "deduction" and category == "penalty" and not s(b, "reference", max_len=80):
-        raise HTTPError(400, "الجزاء يحتاج رقم أو تاريخ محضر التحقيق والإشعار الكتابي (المادة 71)")
-    note = s(b, "note", True, 200) + (f" — مرجع: {s(b, 'reference', max_len=80)}" if s(b, "reference", max_len=80) else "")
-    aid = db.x("INSERT INTO pay_adjustments(employee_id, cycle_end, kind, amount, note, category, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)",
-               (e["id"], cend, kind, num(b, "amount", True, lo=0.01, hi=1_000_000), note[:280], category, actor(req), db.now_s()))
-    db.audit(actor(req), "pay_adjustment.create", "pay_adjustment", aid, {"employee_id": e["id"]})
-    return {"ok": True, "id": aid}
+    if b.get("employee_id") == "all":
+        ids = [r["employee_id"] for r in db.q("SELECT employee_id FROM payroll_lines WHERE run_id=?", (run["id"],))] if run else []
+        if not ids:
+            raise HTTPError(400, "احسب المسير أول")
+    else:
+        ids = [get_emp(int(num(b, "employee_id", True)))["id"]]
+    it = read_pay_item(b)
+    with db.tx():
+        for eid in ids:
+            aid = db.conn().execute("INSERT INTO pay_adjustments(employee_id, cycle_end, kind, amount, note, category, created_by, created_at) "
+                                    "VALUES (?,?,?,?,?,?,?,?)", (eid, cend, it["kind"], it["amount"], it["note"], it["category"],
+                                                                actor(req), db.now_s())).lastrowid
+    db.audit(actor(req), "pay_adjustment.create", "pay_adjustment", aid, {"employee_ids": ids, "kind": it["kind"], "amount": it["amount"], "note": it["note"]})
+    return {"ok": True, "id": aid, "count": len(ids)}
 
 
 @route("DELETE", "/api/admin/pay-adjustments/{aid}", "admin")
@@ -1344,7 +1429,8 @@ def pay_adjust_delete(req):
     if run and run["status"] != "draft":
         raise HTTPError(400, "مسير هذه الدورة معتمد")
     db.x("DELETE FROM pay_adjustments WHERE id=?", (a["id"],))
-    db.audit(actor(req), "pay_adjustment.delete", "pay_adjustment", a["id"])
+    db.audit(actor(req), "pay_adjustment.delete", "pay_adjustment", a["id"],
+             {"employee_id": a["employee_id"], "kind": a["kind"], "amount": a["amount"], "note": a["note"]})
     return {"ok": True}
 
 

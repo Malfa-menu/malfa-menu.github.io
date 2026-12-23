@@ -109,6 +109,10 @@ CREATE TABLE IF NOT EXISTS pay_adjustments (
   id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, cycle_end TEXT NOT NULL,
   kind TEXT NOT NULL, amount REAL NOT NULL, note TEXT, created_by TEXT, created_at TEXT);
 
+CREATE TABLE IF NOT EXISTS pay_overrides (
+  id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, cycle_end TEXT NOT NULL, field TEXT NOT NULL,
+  amount REAL, qty REAL, note TEXT, created_by TEXT, created_at TEXT, UNIQUE(employee_id, cycle_end, field));
+
 CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, doc_type TEXT NOT NULL,
   number TEXT, issue_date TEXT, expiry_date TEXT, file_name TEXT, file_orig TEXT,

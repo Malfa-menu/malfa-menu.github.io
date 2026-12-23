@@ -104,6 +104,8 @@ def num(d, key, required=False, default=0.0, lo=None, hi=None):
         f = float(v)
     except (TypeError, ValueError):
         raise HTTPError(400, f"رقم غير صالح: {key}")
+    if f != f or f in (float("inf"), float("-inf")):
+        raise HTTPError(400, f"رقم غير صالح: {key}")
     if (lo is not None and f < lo) or (hi is not None and f > hi):
         raise HTTPError(400, f"رقم خارج النطاق: {key}")
     return f

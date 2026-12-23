@@ -65,9 +65,36 @@ def salary_for(emp, on_date):
     return {k: float(src[k] or 0) for k in ("basic", "housing", "transport", "other_allowance")}
 
 
-def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None, final=False):
+# What the owner may change on top of the system's figures. A `qty` field can be set by quantity (days or hours),
+# and the amount then follows the employee's own rate.
+OVERRIDABLE = {
+    "earned": {"ar": "المستحق عن أيام الدورة", "sign": 1, "qty": "days"},
+    "ot": {"ar": "أوفر تايم", "sign": 1, "qty": "hours"},
+    "absent": {"ar": "خصم الغياب", "sign": -1, "qty": "days"},
+    "late": {"ar": "خصم التأخير والخروج المبكر", "sign": -1},
+    "unpaid": {"ar": "خصم إجازة بدون أجر", "sign": -1},
+    "sick": {"ar": "خصم الإجازة المرضية", "sign": -1},
+    "advance": {"ar": "قسط السلفة", "sign": -1},
+    "gosi": {"ar": "التأمينات على الموظف", "sign": -1},
+    "net": {"ar": "الصافي", "sign": 1},
+}
+NET_ITEM_NOTE = "تسوية الصافي"
+
+
+def overrides_for(employee_id, cycle_end):
+    return {r["field"]: r for r in db.q("SELECT * FROM pay_overrides WHERE employee_id=? AND cycle_end=?",
+                                        (employee_id, str(cycle_end)))}
+
+
+def _tidy(q):
+    return int(q) if float(q).is_integer() else q
+
+
+def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None, final=False, manual=True):
     """One employee's pay for one cycle. `days` covers the cycle; `prior_days` the 6 days before it
-    (for weekly-hours overtime). `final=True` deducts the whole outstanding advance balance (final settlement)."""
+    (for weekly-hours overtime). `final=True` deducts the whole outstanding advance balance (final settlement).
+    The system works out every figure first; the owner's changes (pay_overrides) then replace the ones they touched,
+    and `edits` keeps both numbers. `manual=False` leaves out those changes and the hand-entered items."""
     div = float(settings["day_divisor"])
     hours = float(settings["std_daily_hours"])
     sal = salary_for(emp, cend)
@@ -156,6 +183,8 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
 
     adds, deds = [], []
     for a in db.q("SELECT * FROM pay_adjustments WHERE employee_id=? AND cycle_end=? ORDER BY id", (emp["id"], cend.isoformat())):
+        if not manual and a.get("category") != "retro":
+            continue
         item = {"id": a["id"], "amount": r2(a["amount"]), "note": a["note"], "category": a.get("category") or "other",
                 "retro_for": a.get("retro_for")}
         (adds if a["kind"] == "addition" else deds).append(item)
@@ -168,26 +197,71 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
 
     # Components rounded first, so the payslip adds up to the halala.
     earned, absent_ded, unpaid_ded, sick_ded, late_ded, ot_pay = map(r2, (earned, absent_ded, unpaid_ded, sick_ded, late_ded, ot_pay))
+
+    ov = overrides_for(emp["id"], cend) if manual else {}
+    if final:       # a final settlement always takes the whole advance balance and pays what is due
+        ov.pop("advance", None)
+        ov.pop("net", None)
+    edits, by_amount = [], []
+
+    def edit(field, system, by_qty=None, system_qty=None):
+        o = ov.get(field)
+        if not o:
+            return system
+        if by_qty and o["qty"] is not None:
+            value = r2(by_qty(o["qty"]))
+        else:
+            value = r2(o["amount"] or 0)
+            by_amount.append(field)
+        edits.append({"field": field, "label": OVERRIDABLE[field]["ar"], "sign": OVERRIDABLE[field]["sign"], "system": system,
+                      "value": value, "qty": o["qty"], "system_qty": system_qty, "note": o["note"], "by": o["created_by"], "at": o["created_at"]})
+        return value
+
+    def edited_qty(field):
+        return ov[field]["qty"] if field in ov and field not in by_amount else None
+
+    earned = edit("earned", earned, lambda q: gross if q >= cdays else max(0.0, gross - daily * (cdays - q)), n_emp)
+    if edited_qty("earned") is not None:
+        n_emp = _tidy(min(edited_qty("earned"), cdays))
+        missing = cdays - n_emp
+    absent_ded = edit("absent", absent_ded, lambda q: daily * q, absent_days)
+    if edited_qty("absent") is not None:
+        absent_days = _tidy(edited_qty("absent"))
+    ot_system = ot_pay
+    ot_pay = edit("ot", ot_pay, lambda q: q * ot_rate, round((ot_min + struct_min) / 60.0, 2))
+    if edited_qty("ot") is not None:
+        ot_min, struct_min = int(round(edited_qty("ot") * 60)), 0
+    late_ded = edit("late", late_ded)
+    unpaid_ded = edit("unpaid", unpaid_ded)
+    sick_ded = edit("sick", sick_ded)
+    if ot_pay < ot_system - 0.005:
+        warnings.append(f"الأوفر تايم بعد تعديلك {ot_pay:,.2f} أقل من حساب النظام {ot_system:,.2f}. أجر الساعات الإضافية حق للموظف (المادة 107)")
+    raised = [e["label"] for e in edits if e["sign"] < 0 and e["value"] > e["system"] + 0.005]
+    if raised:
+        warnings.append(f"رفعت {' و'.join(raised)} عن حساب النظام. خلّ عندك مستند يثبت السبب")
+
     factor = (n_emp / cdays) if missing else 1.0
     g = labor.gosi(emp, cend.isoformat(), settings, factor)
+    g["employee"] = edit("gosi", g["employee"])
     add_total = r2(sum(x["amount"] for x in adds))
     manual_capped = r2(sum(x["amount"] for x in deds if x["category"] != "retro"))
     retro_ded = r2(sum(x["amount"] for x in deds if x["category"] == "retro"))
 
     # Advances: the 10% cap (no written consent) applies to all such advances together (Art. 92).
-    adv_items = []
+    adv_items, adv_open, adv_warn = [], [], []
     loan_cap_left = gross * float(settings["max_loan_deduction_pct"]) / 100.0
     for adv in db.q("SELECT * FROM advances WHERE employee_id=? AND status IN ('approved','paid_off') AND start_cycle <= ? "
                     "ORDER BY id", (emp["id"], cend.isoformat())):
         bal = advance_balance(adv, exclude_run=run_id)
         if bal <= 0:
             continue
+        adv_open.append((adv["id"], bal, bool(adv["employee_consent"])))
         inst = bal if final else min(float(adv["monthly_installment"] or bal), bal)
         if bal - inst < 1:
             inst = bal
         if not adv["employee_consent"] and not final:
             if inst > loan_cap_left:
-                warnings.append(f"قسط السلفة رقم {adv['id']} خُفّض لحد 10% من الأجر لعدم وجود موافقة خطية (المادة 92)")
+                adv_warn.append(f"قسط السلفة رقم {adv['id']} خُفّض لحد 10% من الأجر لعدم وجود موافقة خطية (المادة 92)")
                 inst = max(0.0, loan_cap_left)
             loan_cap_left -= inst
         if inst > 0:
@@ -200,7 +274,7 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
     for a in adv_items:
         if not final and a["amount"] > room:
             new = r2(max(0.0, room))
-            warnings.append(f"تأجل جزء من قسط السلفة رقم {a['advance_id']} ({r2(a['amount'] - new)}) لأن الحسميات تتجاوز نصف الأجر (المادة 93)")
+            adv_warn.append(f"تأجل جزء من قسط السلفة رقم {a['advance_id']} ({r2(a['amount'] - new)}) لأن الحسميات تتجاوز نصف الأجر (المادة 93)")
             a["balance_after"] = r2(a["balance_after"] + a["amount"] - new)
             a["amount"] = new
         room -= a["amount"]
@@ -224,12 +298,49 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
                 break
         adv_items = [a for a in adv_items if a["amount"] > 0]
         adv_total = r2(sum(a["amount"] for a in adv_items))
-        warnings.append("تأجل جزء من السلفة لأن الصافي كان بالسالب")
+        adv_warn.append("تأجل جزء من السلفة لأن الصافي كان بالسالب")
         net = _net()
+
+    if "advance" in ov:
+        # The owner's figure pays the oldest advance first and never more than what is still owed.
+        left = edit("advance", adv_total)
+        adv_items = []
+        no_consent = 0.0
+        for aid, bal, consent in adv_open:
+            part = r2(min(left, bal))
+            if part > 0:
+                no_consent += 0 if consent else part
+                adv_items.append({"advance_id": aid, "amount": part, "balance_after": r2(bal - part)})
+                left = r2(left - part)
+        adv_total = r2(sum(a["amount"] for a in adv_items))
+        edits[-1]["value"] = adv_total
+        if no_consent > gross * float(settings["max_loan_deduction_pct"]) / 100.0 + 0.005:
+            warnings.append("قسط السلفة يتجاوز 10% من الأجر وما فيه موافقة خطية من الموظف (المادة 92)")
+        if adv_total + manual_capped > cap93 + 0.005:
+            warnings.append("السلف والحسميات اليدوية تتجاوز نصف الأجر المستحق (المادة 93)")
+        net = _net()
+    else:
+        warnings += adv_warn
+
+    net_ded = 0.0
+    if "net" in ov:
+        # A fixed net: the difference becomes its own line, so the payslip still adds up.
+        before = net
+        net = edit("net", net)
+        diff = r2(net - before)
+        if diff > 0:
+            adds.append({"id": None, "amount": diff, "note": NET_ITEM_NOTE, "category": "net", "retro_for": None})
+            add_total = r2(add_total + diff)
+        elif diff < 0:
+            net_ded = -diff
+            deds.append({"id": None, "amount": net_ded, "note": NET_ITEM_NOTE, "category": "net", "retro_for": None})
     if net < 0:
         warnings.append("صافي الراتب بالسالب، راجع الحسميات")
 
-    total_ded = r2(absent_ded + unpaid_ded + sick_ded + late_ded + adv_total + manual_capped + retro_ded + g["employee"])
+    total_ded = r2(absent_ded + unpaid_ded + sick_ded + late_ded + adv_total + manual_capped + retro_ded + net_ded + g["employee"])
+    system_net = net
+    if edits or any(x["category"] != "retro" for x in adds + deds):
+        system_net = compute_line(emp, cstart, cend, days, settings, run_id=run_id, prior_days=prior_days, final=final, manual=False)["net"]
     return {
         "employee_id": emp["id"], "emp_no": emp["emp_no"], "name_ar": emp["name_ar"], "name_en": emp.get("name_en"),
         "iban": emp.get("iban"), "bank": emp.get("bank"), "id_number": emp.get("id_number"), "is_saudi": bool(emp.get("is_saudi")),
@@ -249,6 +360,9 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
         "additions": adds, "deductions": deds,
         "gosi_employee": g["employee"], "gosi_employer": g["employer"], "gosi_base": g["base"],
         "total_deductions": total_ded, "net": net, "warnings": warnings,
+        "additions_total": add_total, "deductions_total": r2(manual_capped + retro_ded + net_ded),
+        "advance_balance": r2(sum(x[1] for x in adv_open)),
+        "edits": edits, "by_amount": by_amount, "system_net": system_net,
     }
 
 
@@ -281,7 +395,7 @@ def _compute_into(rid, cstart, cend, settings):
     emps = employees_in_cycle(cstart, cend)
     lines = _lines(emps, cstart, cend, settings, run_id=rid)
     totals = {"employees": 0, "gross": 0, "earned": 0, "ot_pay": 0, "deductions": 0, "net": 0,
-              "gosi_employer": 0, "gosi_employee": 0, "warnings": 0, "pending_fix": 0}
+              "gosi_employer": 0, "gosi_employee": 0, "additions": 0, "system_net": 0, "edited": 0, "warnings": 0, "pending_fix": 0}
     db.conn().execute("DELETE FROM payroll_lines WHERE run_id=?", (rid,))
     for line in lines:
         db.conn().execute("INSERT INTO payroll_lines(run_id, employee_id, data, net) VALUES (?,?,?,?)",
@@ -289,8 +403,10 @@ def _compute_into(rid, cstart, cend, settings):
         totals["employees"] += 1
         for k_line, k_tot in (("gross", "gross"), ("earned", "earned"), ("ot_pay", "ot_pay"),
                               ("total_deductions", "deductions"), ("net", "net"),
-                              ("gosi_employer", "gosi_employer"), ("gosi_employee", "gosi_employee")):
+                              ("gosi_employer", "gosi_employer"), ("gosi_employee", "gosi_employee"),
+                              ("additions_total", "additions"), ("system_net", "system_net")):
             totals[k_tot] = r2(totals[k_tot] + line[k_line])
+        totals["edited"] += 1 if line["edits"] or line["additions"] or line["deductions"] else 0
         totals["warnings"] += len(line["warnings"])
         totals["pending_fix"] += line["attendance"]["missing_punch"]
     db.conn().execute("UPDATE payroll_runs SET totals=?, computed_at=? WHERE id=?", (json.dumps(totals), db.now_s(), rid))
@@ -309,6 +425,60 @@ def compute_run(cycle_end, actor):
         _compute_into(run["id"], cstart, cend, s)
     db.audit(actor, "payroll.compute", "payroll_run", run["id"], {"cycle_end": cend.isoformat()})
     return run["id"]
+
+
+def save_line(rid, employee_id, overrides, items, note, actor):
+    """Apply the owner's changes to one employee, then recompute the run, all or nothing.
+    `overrides`: {field: None | {"amount": x} | {"qty": x}}; a field that is not mentioned stays as it is.
+    `items`: None (untouched) or the full list of additions and deductions this employee should have."""
+    with LOCK, db.tx():
+        run = db.conn().execute("SELECT * FROM payroll_runs WHERE id=?", (rid,)).fetchone()
+        if not run:
+            raise PayrollError("المسير غير موجود")
+        if run["status"] != "draft":
+            raise PayrollError("المسير معتمد. أعد فتحه أولًا عشان تعدل عليه")
+        if not db.conn().execute("SELECT 1 FROM payroll_lines WHERE run_id=? AND employee_id=?", (rid, employee_id)).fetchone():
+            raise PayrollError("الموظف مو موجود في هذا المسير")
+        cend = run["cycle_end"]
+        before = overrides_for(employee_id, cend)
+        log = {"employee_id": employee_id, "cycle_end": cend}
+        changes = {}
+        for field, o in overrides.items():
+            old = before.get(field)
+            if o is None:
+                if old:
+                    db.conn().execute("DELETE FROM pay_overrides WHERE id=?", (old["id"],))
+                    changes[field] = "system"
+                continue
+            db.conn().execute("INSERT INTO pay_overrides(employee_id, cycle_end, field, amount, qty, note, created_by, created_at) "
+                              "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(employee_id, cycle_end, field) DO UPDATE SET amount=excluded.amount, "
+                              "qty=excluded.qty, note=excluded.note, created_by=excluded.created_by, created_at=excluded.created_at",
+                              (employee_id, cend, field, o.get("amount"), o.get("qty"), note, actor, db.now_s()))
+            changes[field] = o
+        if changes:
+            log["changes"] = changes
+            if note:
+                log["note"] = note
+        if items is not None:
+            have = {r["id"]: dict(r) for r in db.conn().execute(
+                "SELECT * FROM pay_adjustments WHERE employee_id=? AND cycle_end=?", (employee_id, cend)).fetchall()}
+            keep = set()
+            for it in items:
+                if it.get("id"):
+                    if it["id"] not in have:
+                        raise PayrollError("بند من البنود انحذف من مكان ثاني. حدّث الصفحة")
+                    keep.add(it["id"])
+                    db.conn().execute("UPDATE pay_adjustments SET kind=?, amount=?, note=?, category=? WHERE id=?",
+                                      (it["kind"], it["amount"], it["note"], it["category"], it["id"]))
+                else:
+                    db.conn().execute("INSERT INTO pay_adjustments(employee_id, cycle_end, kind, amount, note, category, created_by, created_at) "
+                                      "VALUES (?,?,?,?,?,?,?,?)", (employee_id, cend, it["kind"], it["amount"], it["note"], it["category"], actor, db.now_s()))
+            for aid in set(have) - keep:
+                db.conn().execute("DELETE FROM pay_adjustments WHERE id=?", (aid,))
+            log["items"] = [{k: it.get(k) for k in ("kind", "amount", "note")} for it in items]
+        lines = _compute_into(rid, labor.d(run["cycle_start"]), labor.d(cend), db.get_settings())
+    db.audit(actor, "payroll.edit", "payroll_run", rid, log)
+    return next(x for x in lines if x["employee_id"] == employee_id)
 
 
 def get_run(rid):
@@ -425,9 +595,9 @@ def export_csv(rid):
 
     for ln in run["lines"]:
         w.writerow([safe(ln["emp_no"]), safe(ln["name_ar"]), safe(ln.get("id_number")), safe(ln.get("bank")), safe(ln.get("iban")), ln["basic"], ln["housing"],
-                    ln["transport"], ln["other_allowance"], ln["gross"], ln["earned"], ln["absent_days"],
+                    ln["transport"], ln["other_allowance"], ln["gross"], ln["earned"], "" if "absent" in ln.get("by_amount", ()) else ln["absent_days"],
                     ln["absent_deduction"], ln["late_minutes"] + ln["early_minutes"], ln["late_deduction"],
-                    ln["unpaid_leave_deduction"], ln["sick_deduction"], round(ln["ot_minutes"] / 60, 2), ln["ot_pay"],
+                    ln["unpaid_leave_deduction"], ln["sick_deduction"], "" if "ot" in ln.get("by_amount", ()) else round(ln["ot_minutes"] / 60, 2), ln["ot_pay"],
                     ln["advance_deduction"], r2(sum(a["amount"] for a in ln["additions"])),
                     r2(sum(a["amount"] for a in ln["deductions"])), ln["gosi_employee"], ln["gosi_employer"],
                     ln["total_deductions"], ln["net"]])

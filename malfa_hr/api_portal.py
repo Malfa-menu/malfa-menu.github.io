@@ -424,7 +424,8 @@ def payslip(req):
         raise HTTPError(404, "غير موجود | Not found")
     st = db.get_settings()
     line = json.loads(r["data"])
-    line.pop("iban", None)
+    for k in ("iban", "edits", "system_net", "warnings"):   # internal to the management
+        line.pop(k, None)
     return {"run": {"id": r["id"], "cycle_start": r["cycle_start"], "cycle_end": r["cycle_end"], "pay_date": r["pay_date"]},
             "line": line, "company_ar": st["company_name_ar"], "company_en": st["company_name_en"]}
 

@@ -767,3 +767,147 @@ class T9StaySignedIn(Base):
         self.admin.call("POST", f"/api/admin/employees/{e['id']}/reset-pin", {})
         st, d = c.call("GET", "/api/portal/home")
         self.assertEqual(st, 401)
+
+
+class TAPayrollEdits(Base):
+    """The system works out the pay; the owner may change any figure, and both numbers are kept."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+    CE = "2026-08-20"
+
+    def put(self, eid, **body):
+        return self.admin.call("PUT", f"/api/admin/payroll/runs/{self.rid}/lines/{eid}", body)
+
+    def adds_up(self, l):
+        """Every payslip adds up to the halala, whatever was edited."""
+        plus = l["earned"] + l["ot_pay"] + sum(a["amount"] for a in l["additions"])
+        self.assertAlmostEqual(plus - l["total_deductions"], l["net"], places=2)
+
+    def test_edit_flow(self):
+        db.set_setting("tracking_start", "2026-01-01")
+        a = mk_emp("7950", "7950")   # gross 4000, daily 133.33
+        c = mk_emp("7951", "7951")
+        # one 6-hour rest day worked, everything else on time except one absence
+        punches = []
+        for day in labor.daterange("2026-07-21", self.CE):
+            if day.isoformat() == "2026-08-03":
+                continue
+            for pin in ("7950", "7951"):
+                if day.weekday() == 4:
+                    if day.isoformat() == "2026-07-24" and pin == "7950":
+                        punches += [{"pin": pin, "ts": f"{day} 10:00:00"}, {"pin": pin, "ts": f"{day} 16:00:00"}]
+                    continue
+                punches += [{"pin": pin, "ts": f"{day} 08:29:00"}, {"pin": pin, "ts": f"{day} 16:01:00"}]
+        adms.ingest_punches(punches, "import", actor="test")
+        st, r = self.admin.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual(st, 200, r)
+        self.__class__.rid = r["id"]
+        get = lambda eid: next(x for x in self.admin.call("GET", f"/api/admin/payroll/runs/{self.rid}")[1]["lines"] if x["employee_id"] == eid)
+        l0 = get(a["id"])
+        self.assertEqual((l0["absent_days"], l0["ot_minutes"], l0["edits"]), (1, 360, []))
+        self.assertEqual(l0["system_net"], l0["net"])
+
+        # a bonus and a changed figure in one save
+        st, r = self.put(a["id"], overrides={"absent": {"qty": 0}}, note="كان في مهمة",
+                         items=[{"kind": "addition", "category": "bonus", "amount": 500, "note": "موظف الشهر"}])
+        self.assertEqual(st, 200, r)
+        l = get(a["id"])
+        self.assertEqual((l["absent_days"], l["absent_deduction"]), (0, 0))
+        self.assertAlmostEqual(l["net"], l0["net"] + l0["absent_deduction"] + 500, places=2)
+        self.assertEqual((l["system_net"], l["edits"][0]["system"], l["edits"][0]["note"]), (l0["net"], l0["absent_deduction"], "كان في مهمة"))
+        self.adds_up(l)
+
+        # recomputing, and new attendance, keep the owner's figures
+        self.admin.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual(get(a["id"])["net"], l["net"])
+
+        # overtime by hours follows the employee's rate; less than owed is allowed but flagged
+        self.put(a["id"], overrides={"ot": {"qty": 2}})
+        l = get(a["id"])
+        self.assertEqual(l["ot_minutes"], 120)
+        self.assertAlmostEqual(l["ot_pay"], round(2 * l["ot_rate"], 2), delta=0.01)
+        self.assertTrue(any("107" in w for w in l["warnings"]))
+        self.assertEqual([x["note"] for x in l["additions"]], ["موظف الشهر"])   # not mentioned: untouched
+        self.put(a["id"], overrides={"ot": {"amount": 700}, "late": {"amount": 40.5}})
+        l = get(a["id"])
+        self.assertEqual((l["ot_pay"], l["late_deduction"], sorted(l["by_amount"])), (700, 40.5, ["late", "ot"]))
+        self.adds_up(l)
+
+        # a fixed net becomes a settlement line, both ways
+        for target in (5000, 3000.25):
+            self.put(a["id"], overrides={"net": {"amount": target}})
+            l = get(a["id"])
+            self.assertEqual(l["net"], target)
+            self.adds_up(l)
+        self.assertEqual(l["deductions"][-1]["category"], "net")
+
+        # back to the system's figures
+        st, r = self.put(a["id"], overrides={"ot": None, "late": None, "net": None, "absent": None}, items=[])
+        l = get(a["id"])
+        self.assertEqual((l["net"], l["edits"], l["additions"]), (l0["net"], [], []))
+
+        # partial cycle by days
+        self.put(a["id"], overrides={"earned": {"qty": 15}})
+        l = get(a["id"])
+        self.assertAlmostEqual(l["earned"], 4000 - 4000 / 30 * 16, delta=0.01)
+        self.assertEqual(l["employed_days"], 15)
+        self.put(a["id"], overrides={"earned": None})
+
+        # advances: never more than what is owed, and approval records the owner's figure
+        st, r = self.put(a["id"], overrides={"advance": {"amount": 100}})
+        self.assertEqual(st, 400)
+        aid = db.x("INSERT INTO advances(employee_id, amount, months, employee_consent, status, approved_amount, monthly_installment, start_cycle, created_at) "
+                   "VALUES (?,?,?,?,?,?,?,?,?)", (a["id"], 900, 3, 1, "approved", 900, 300, self.CE, db.now_s()))
+        self.admin.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual(get(a["id"])["advance_deduction"], 300)
+        self.assertEqual(self.put(a["id"], overrides={"advance": {"amount": 901}})[0], 400)
+        self.assertEqual(self.put(a["id"], overrides={"advance": {"amount": 450}})[0], 200)
+        l = get(a["id"])
+        self.assertEqual((l["advance_deduction"], l["advances"][0]["balance_after"]), (450, 450))
+        self.adds_up(l)
+
+        # everyone at once
+        st, r = self.admin.call("POST", "/api/admin/pay-adjustments", {"cycle_end": self.CE, "employee_id": "all", "kind": "addition",
+                                                                      "category": "bonus", "amount": 200, "note": "عيدية"})
+        n_lines = len(self.admin.call("GET", f"/api/admin/payroll/runs/{self.rid}")[1]["lines"])
+        self.assertEqual((st, r["count"]), (200, n_lines))
+        self.admin.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual([x["note"] for x in get(c["id"])["additions"]], ["عيدية"])
+
+        # bad input is refused and changes nothing
+        net = get(a["id"])["net"]
+        for bad in ({"overrides": {"ot": {"amount": -5}}}, {"overrides": {"basic": {"amount": 5}}}, {"overrides": {"ot": {"amount": "nan"}}},
+                    {"overrides": {"absent": {"qty": 99}}}, {"items": [{"kind": "deduction", "category": "penalty", "amount": 50, "note": "تأخير"}]},
+                    {"items": [{"kind": "addition", "amount": 0, "note": "صفر"}]}, {"items": [{"id": 999999, "kind": "addition", "amount": 5, "note": "x"}]}):
+            st, r = self.put(a["id"], **bad)
+            self.assertEqual(st, 400, (bad, r))
+        self.assertEqual(get(a["id"])["net"], net)
+
+        # both files open, carry the same net, and Excel's formulas agree with the system
+        from xml.dom import minidom
+        for ext, main in (("xlsx", "xl/workbook.xml"), ("docx", "word/document.xml")):
+            with self.admin.op.open(f"http://127.0.0.1:{self.port}/api/admin/payroll/runs/{self.rid}/export.{ext}") as res:
+                data = res.read()
+                self.assertIn("attachment", res.headers["Content-Disposition"])
+            z = zipfile.ZipFile(io.BytesIO(data))
+            self.assertIn(main, z.namelist())
+            for name in z.namelist():
+                if name.endswith((".xml", ".rels")):
+                    minidom.parseString(z.read(name))
+            if ext == "docx":
+                self.assertIn(f"{get(a['id'])['net']:,.2f}", z.read("word/document.xml").decode())
+
+        # approved: the installment is the owner's figure, and the run is locked until reopened
+        self.assertEqual(self.admin.call("POST", f"/api/admin/payroll/runs/{self.rid}/approve")[0], 200)
+        self.assertEqual(payroll.advance_balance(db.q1("SELECT * FROM advances WHERE id=?", (aid,))), 450)
+        self.assertEqual(self.put(a["id"], overrides={"late": {"amount": 1}})[0], 400)
+        self.admin.call("POST", f"/api/admin/payroll/runs/{self.rid}/publish")
+        # the employee sees the final figures, not the trail behind them
+        pin = self.admin.call("POST", f"/api/admin/employees/{a['id']}/reset-pin", {})[1]["pin"]
+        e = Client(f"http://127.0.0.1:{self.port}")
+        e.call("POST", "/api/portal/login", {"login": "7950", "pin": pin})
+        e.call("POST", "/api/portal/pin", {"current": pin, "new": "135791"})
+        st, d = e.call("GET", f"/api/portal/payslips/{self.rid}")
+        self.assertEqual((st, d["line"]["net"]), (200, net))
+        for k in ("edits", "system_net", "warnings"):
+            self.assertNotIn(k, d["line"])

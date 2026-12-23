@@ -31,7 +31,7 @@
     return chip(ST, r.flags && r.flags.includes("missing_punch") && r.status !== "missing_punch" ? "missing_punch" : r.status);
   }
   function leaveName(t) { return (S.meta && S.meta.leave_types[t] && S.meta.leave_types[t].ar) || t; }
-  function sar(v) { return h("span", { class: "num" }, money(v)); }
+  function sar(v, sign) { return h("span", { class: "num" }, (sign || "") + money(v)); }
   function empName(id) { const e = (S.emps || []).find((x) => x.id === id); return e ? e.name_ar : "#" + id; }
 
   async function meta() {
@@ -1285,47 +1285,61 @@
   }
 
   async function pageRun(id) {
-    const r = await api("GET", `/api/admin/payroll/runs/${id}`);
+    let r = await api("GET", `/api/admin/payroll/runs/${id}`);
+    if (r.status === "draft" && r.lines.some((l) => l.system_net === undefined)) {   // a draft from before edits existed
+      await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end });
+      r = await api("GET", `/api/admin/payroll/runs/${id}`);
+    }
     const t = r.totals;
     const L = r.lines;
     const any = (f) => L.some((l) => f(l));
+    const edited = (l, ...fields) => ((l.edits || []).some((e) => fields.includes(e.field)) ? h("div", { class: "edited-tag", text: "معدّل" }) : null);
+    const qtyShown = (l, field) => !(l.by_amount || []).includes(field);
     // columns that are zero for everyone are left out, so the table stays readable on a phone
     const COLS = [
       ["الموظف", true, (l) => h("td", null, h("b", { text: l.name_ar }), h("div", { class: "small muted num", text: l.emp_no }))],
-      ["المستحق", true, (l) => h("td", { class: "end" }, sar(l.earned), l.employed_days < l.cycle_days ? h("div", { class: "small muted", text: `${l.employed_days} يوم` }) : null)],
-      ["غياب", any((l) => l.absent_days), (l) => h("td", { class: "end" }, l.absent_days ? h("span", null, "−", sar(l.absent_deduction), h("div", { class: "small muted", text: `${l.absent_days} يوم` })) : "—")],
-      ["تأخير", any((l) => l.late_deduction), (l) => h("td", { class: "end" }, l.late_deduction ? h("span", null, "−", sar(l.late_deduction), h("div", { class: "small muted", text: hm(l.late_minutes + l.early_minutes) })) : "—")],
-      ["إجازات", any((l) => l.unpaid_leave_deduction + l.sick_deduction), (l) => h("td", { class: "end" }, l.unpaid_leave_deduction + l.sick_deduction ? h("span", null, "−", sar(l.unpaid_leave_deduction + l.sick_deduction)) : "—")],
-      ["أوفر تايم", any((l) => l.ot_pay), (l) => h("td", { class: "end", style: { color: l.ot_pay ? "var(--blue-text)" : "" } }, l.ot_pay ? h("span", null, "+", sar(l.ot_pay), h("div", { class: "small muted", text: hm(l.ot_minutes) })) : "—")],
-      ["سلف", any((l) => l.advance_deduction), (l) => h("td", { class: "end" }, l.advance_deduction ? h("span", null, "−", sar(l.advance_deduction)) : "—")],
-      ["تأمينات", any((l) => l.gosi_employee), (l) => h("td", { class: "end" }, l.gosi_employee ? h("span", null, "−", sar(l.gosi_employee)) : "—")],
+      ["المستحق", true, (l) => h("td", { class: "end" }, sar(l.earned), l.employed_days < l.cycle_days && qtyShown(l, "earned") ? h("div", { class: "small muted", text: `${l.employed_days} يوم` }) : null, edited(l, "earned"))],
+      ["غياب", any((l) => l.absent_deduction || edited(l, "absent")), (l) => h("td", { class: "end" }, l.absent_deduction ? h("span", null, sar(l.absent_deduction, "−"), qtyShown(l, "absent") ? h("div", { class: "small muted", text: `${l.absent_days} يوم` }) : null) : "—", edited(l, "absent"))],
+      ["تأخير", any((l) => l.late_deduction || edited(l, "late")), (l) => h("td", { class: "end" }, l.late_deduction ? h("span", null, sar(l.late_deduction, "−"), qtyShown(l, "late") ? h("div", { class: "small muted", text: hm(l.late_minutes + l.early_minutes) }) : null) : "—", edited(l, "late"))],
+      ["إجازات", any((l) => l.unpaid_leave_deduction + l.sick_deduction || edited(l, "unpaid", "sick")), (l) => h("td", { class: "end" }, l.unpaid_leave_deduction + l.sick_deduction ? h("span", null, sar(l.unpaid_leave_deduction + l.sick_deduction, "−")) : "—", edited(l, "unpaid", "sick"))],
+      ["أوفر تايم", any((l) => l.ot_pay || edited(l, "ot")), (l) => h("td", { class: "end" }, l.ot_pay ? h("span", { style: { color: "var(--blue-text)" } }, sar(l.ot_pay, "+"), qtyShown(l, "ot") ? h("div", { class: "small muted", text: hm(l.ot_minutes) }) : null) : "—", edited(l, "ot"))],
+      ["سلف", any((l) => l.advance_deduction || edited(l, "advance")), (l) => h("td", { class: "end" }, l.advance_deduction ? h("span", null, sar(l.advance_deduction, "−")) : "—", edited(l, "advance"))],
+      ["تأمينات", any((l) => l.gosi_employee || edited(l, "gosi")), (l) => h("td", { class: "end" }, l.gosi_employee ? h("span", null, sar(l.gosi_employee, "−")) : "—", edited(l, "gosi"))],
       ["إضافات وحسم", any((l) => l.additions.length || l.deductions.length), (l) => {
         const adds = l.additions.reduce((s, x) => s + x.amount, 0), deds = l.deductions.reduce((s, x) => s + x.amount, 0);
-        return h("td", { class: "end" }, adds || deds ? h("span", null, adds ? h("div", { style: { color: "var(--green-text)" } }, "+", money(adds)) : null, deds ? h("div", { style: { color: "var(--red-text)" } }, "−", money(deds)) : null) : "—");
+        return h("td", { class: "end" }, adds || deds ? h("span", null, adds ? h("div", { style: { color: "var(--green-text)" } }, sar(adds, "+")) : null, deds ? h("div", { style: { color: "var(--red-text)" } }, sar(deds, "−")) : null) : "—");
       }],
-      ["الصافي", true, (l) => h("td", { class: "end" }, h("b", null, sar(l.net)))],
+      ["الصافي", true, (l) => h("td", { class: "end" }, h("b", null, sar(l.net)), edited(l, "net"))],
       ["", any((l) => l.warnings.length), (l) => h("td", null, l.warnings.length ? h("span", { class: "chip warn", title: l.warnings.join("\n"), text: notes(l.warnings.length) }) : null)],
     ].filter((c) => c[1]);
     const tb = h("tbody");
-    for (const l of L) tb.appendChild(h("tr", { class: "click", onclick: () => lineDetail(l) }, COLS.map((c) => c[2](l))));
     const draft = r.status === "draft";
+    for (const l of L) tb.appendChild(h("tr", { class: "click", onclick: () => (draft ? lineEdit(r, l) : lineDetail(l)) }, COLS.map((c) => c[2](l))));
     const act = async (a, confirmText) => {
       if (confirmText && !await U.confirmBox("تأكيد", confirmText, "تأكيد")) return;
       await api("POST", `/api/admin/payroll/runs/${r.id}/${a}`); toast("تم"); route();
     };
-    const CAT = { bonus: "مكافأة", allowance: "بدل", penalty: "جزاء", damages: "تلفيات", consented: "بموافقة الموظف", court: "حكم قضائي", other: "أخرى" };
+    const CAT = { bonus: "مكافأة", allowance: "بدل", penalty: "جزاء", damages: "تلفيات", consented: "بموافقة الموظف", court: "حكم قضائي", retro: "تسوية سابقة", other: "أخرى" };
     const adjBody = h("tbody");
+    const recompute = async () => { await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end }); route(); };
+    for (const l of L) {
+      const undo = async (field) => { await api("PUT", `/api/admin/payroll/runs/${r.id}/lines/${l.employee_id}`, { overrides: { [field]: null } }); toast("رجع حساب النظام"); route(); };
+      for (const e of l.edits || []) {
+        adjBody.appendChild(h("tr", null, h("td", null, h("b", { text: l.name_ar })), h("td", { text: e.label }),
+          h("td", null, sar(e.value), h("div", { class: "small muted" }, "حساب النظام ", sar(e.system))), h("td", { text: e.note || "—" }),
+          h("td", { class: "end" }, draft ? h("button", { class: "btn sm ghost", text: "رجّع حساب النظام", onclick: () => undo(e.field) }) : null)));
+      }
+    }
     for (const a of r.adjustments) {
-      adjBody.appendChild(h("tr", null, h("td", { text: a.name_ar }), h("td", { text: `${a.kind === "addition" ? "إضافة" : "حسم"}${a.category ? "، " + (CAT[a.category] || a.category) : ""}` }),
-        h("td", null, sar(a.amount)), h("td", { text: a.note }),
+      adjBody.appendChild(h("tr", null, h("td", null, h("b", { text: a.name_ar })), h("td", { text: `${a.kind === "addition" ? "إضافة" : "حسم"}${a.category ? "، " + (CAT[a.category] || a.category) : ""}` }),
+        h("td", null, h("span", { style: { color: a.kind === "addition" ? "var(--green-text)" : "var(--red-text)" } }, a.kind === "addition" ? "+" : sar(a.amount, "−"))), h("td", { text: a.note }),
         h("td", { class: "end" }, draft ? h("button", { class: "btn sm ghost", text: "حذف", onclick: async () => {
-          await api("DELETE", `/api/admin/pay-adjustments/${a.id}`);
-          await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end }); route();
+          await api("DELETE", `/api/admin/pay-adjustments/${a.id}`); await recompute();
         } }) : null)));
     }
-    if (!r.adjustments.length) adjBody.appendChild(h("tr", null, h("td", { colspan: 5, class: "muted", text: "ما فيه مكافآت أو حسميات يدوية" })));
+    if (!adjBody.children.length) adjBody.appendChild(h("tr", null, h("td", { colspan: 5, class: "muted", text: "المسير كله على حساب النظام، ما فيه تعديلات ولا مكافآت" })));
     const warnCount = L.reduce((s, l) => s + l.warnings.length, 0);
-    const steps = [["احسب المسودة", "done"], ["راجع الملاحظات", draft ? "now" : "done"], ["اعتمد", draft ? "" : "done"],
+    const steps = [["احسب المسودة", "done"], ["راجع وعدّل", draft ? "now" : "done"], ["اعتمد", draft ? "" : "done"],
       ["انشر القسائم", r.status === "approved" ? "now" : r.status === "published" ? "done" : ""], ["حوّل من البنك", r.status === "published" ? "now" : ""]];
     return h("div", null,
       h("a", { href: "#/payroll", class: "back" }, icon("chev", "ico back"), "الرواتب"),
@@ -1336,18 +1350,22 @@
         draft ? h("button", { class: "btn primary", text: "اعتماد المسير", onclick: () => act("approve", `${warnCount ? `فيه ${notes(warnCount)} في المسير. ` : ""}بعد الاعتماد يتقفل المسير وتُسجل أقساط السلف. تقدر تعيد فتحه لو احتجت.`) }) : null,
         r.status === "approved" ? h("button", { class: "btn primary", text: "نشر القسائم للموظفين", onclick: () => act("publish", "كل موظف بيشوف قسيمة راتبه في موقع الموظفين.") }) : null,
         !draft ? h("button", { class: "btn", text: "إعادة فتح", onclick: () => act("reopen", "إعادة الفتح ترجع المسير مسودة وتلغي تسجيل أقساط السلف لهذه الدورة.") }) : null,
-        h("a", { class: "btn", href: `/api/admin/payroll/runs/${r.id}/export.csv`, text: "ملف البنك (CSV)" })),
+        h("a", { class: "btn", href: `/api/admin/payroll/runs/${r.id}/export.xlsx`, text: "Excel" }),
+        h("a", { class: "btn", href: `/api/admin/payroll/runs/${r.id}/export.docx`, text: "Word" })),
       h("div", { class: "stepper", "aria-label": "خطوات المسير" }, steps.map(([label, cls]) => h("span", { class: cls || null, text: label }))),
       h("div", { class: "ledger" },
         h("div", null, h("span", { text: "إجمالي الرواتب" }), h("b", { class: "num", text: money(t.gross) })),
         h("div", null, h("span", { text: "أوفر تايم" }), h("b", { class: "num", text: money(t.ot_pay) })),
+        t.additions ? h("div", null, h("span", { text: "مكافآت وإضافات" }), h("b", { class: "num", text: money(t.additions) })) : null,
         h("div", null, h("span", { text: "الحسميات" }), h("b", { class: "num", text: money(t.deductions) })),
         h("div", { class: "ok" }, h("span", { text: "صافي التحويل" }), h("b", { class: "num", text: money(t.net) })),
         h("div", null, h("span", { text: "تأمينات على المنشأة" }), h("b", { class: "num", text: money(t.gosi_employer) }))),
       h("div", { class: "table-wrap" }, h("table", null, h("thead", null, h("tr", null,
         COLS.map((c, i) => h("th", { class: i && i < COLS.length - 1 ? "end" : "", text: c[0] })))), tb)),
-      h("p", { class: "small muted", text: "اضغط على أي موظف لتفاصيل الحساب. ملف البنك فيه الآيبان والصافي لكل موظف. قوالب البنوك ومدد تختلف، فطابق الأعمدة مع قالب بنكك أول مرة." }),
-      h("section", { class: "panel", style: { marginTop: "1rem" } }, h("div", { class: "panel-head" }, h("h2", { text: "مكافآت وحسميات هذه الدورة" })),
+      h("p", { class: "small muted" }, draft ? "اضغط على أي موظف عشان تعدّل راتبه أو تضيف له مكافأة. " : "المسير معتمد. أعد فتحه لو تبي تعدّل. اضغط على أي موظف لتفاصيل الحساب. ",
+        "ملف Excel فيه ورقة للتحويل البنكي، ولو بنكك يطلب CSV نزّل ", h("a", { href: `/api/admin/payroll/runs/${r.id}/export.csv`, text: "ملف CSV" }), "."),
+      h("section", { class: "panel", style: { marginTop: "1rem" } }, h("div", { class: "panel-head" }, h("h2", { text: "التعديلات والمكافآت في هذه الدورة" }),
+        t.system_net && Math.abs(t.system_net - t.net) >= 0.01 ? h("span", { class: "small muted" }, "الصافي على حساب النظام ", sar(t.system_net)) : null),
         h("div", { class: "table-wrap" }, h("table", null, adjBody))));
   }
 
@@ -1367,8 +1385,8 @@
     }
     kind.addEventListener("change", sync); cat.addEventListener("change", sync); sync();
     const f = h("div", { class: "grid two" },
-      field("الموظف", select("employee_id", empOptions())), field("النوع", kind), field("التصنيف", cat),
-      field("المبلغ", input("amount", "", { type: "number", step: "0.01", min: "0", inputmode: "decimal" })), field("السبب", input("note", "")), refField);
+      field("الموظف", select("employee_id", [["all", "كل الموظفين في المسير"]].concat(r.lines.map((l) => [l.employee_id, l.name_ar])), r.lines[0] && r.lines[0].employee_id)), field("النوع", kind), field("التصنيف", cat),
+      field("المبلغ", input("amount", "", { type: "number", step: "0.01", min: "0", inputmode: "decimal" })), field("الاسم في القسيمة", input("note", "", { placeholder: "مثل: موظف الشهر" })), refField);
     modal("مكافأة أو حسم", f, [{ label: "حفظ وإعادة الحساب", kind: "primary", run: async () => {
       await api("POST", "/api/admin/pay-adjustments", Object.assign({ cycle_end: r.cycle_end }, formData(f)));
       await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end });
@@ -1376,17 +1394,147 @@
     } }, { label: "إلغاء" }]);
   }
 
+  // The editable pay sheet: the system fills every figure, the owner changes what he wants and can always go back.
+  function lineEdit(r, l) {
+    const editOf = Object.fromEntries((l.edits || []).map((e) => [e.field, e]));
+    const sys = (field, now) => (editOf[field] ? editOf[field].system : now);
+    const val = (el) => { const v = parseFloat(String(el.value).replace(/,/g, "")); return Number.isFinite(v) ? v : 0; };
+    const r2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100;
+    const inp = (v, label) => h("input", { type: "number", step: "0.01", min: "0", inputmode: "decimal", value: v, "aria-label": label, onfocus: (ev) => ev.target.select() });
+    const FIELDS = [];
+    // amount ↔ quantity stay linked: typing hours or days fills the amount, typing an amount clears them
+    function line(field, label, now, opts) {
+      opts = opts || {};
+      const system = sys(field, now);
+      const amount = inp(now, `${label}، المبلغ`);
+      const byAmount = (l.by_amount || []).includes(field);
+      const qty = opts.unit ? inp(byAmount ? "" : opts.qty, `${label}، ${opts.unit}`) : null;
+      const st = { field, sign: opts.sign, system, amount, qty, mode: editOf[field] ? (editOf[field].qty != null ? "qty" : "amount") : "system", touched: false };
+      const back = h("button", { type: "button", class: "back-sys", onclick: () => { st.mode = "system"; st.touched = true; amount.value = system; if (qty) qty.value = opts.sysQty == null ? "" : opts.sysQty; paint(); } });
+      const hint = h("div", { class: "pe-hint" });
+      const paint = () => {
+        const changed = st.mode !== "system";
+        row.classList.toggle("changed", changed);
+        clear(hint);
+        if (changed) hint.append(back);
+        else if (opts.hint) hint.append(opts.hint);
+        back.textContent = `حساب النظام ${money(system)}، رجّعه`;
+        total();
+      };
+      amount.addEventListener("input", () => { st.touched = true; st.mode = r2(val(amount)) === system ? "system" : "amount"; if (qty) qty.value = st.mode === "system" && opts.sysQty != null ? opts.sysQty : ""; paint(); });
+      if (qty) qty.addEventListener("input", () => { st.touched = true; st.mode = "qty"; amount.value = r2(opts.rate(val(qty))); paint(); });
+      const row = h("div", { class: "pe-row" }, h("div", { class: "pe-label" }, h("span", { text: label }), hint),
+        qty ? h("label", { class: "pe-qty" }, qty, h("span", { text: opts.unit })) : null,
+        h("label", { class: "pe-amt" }, h("span", { class: "sign", text: opts.sign > 0 ? "+" : "−" }), amount));
+      st.paint = paint;
+      FIELDS.push(st);
+      return row;
+    }
+    const sysDays = editOf.earned ? editOf.earned.system_qty : l.employed_days, sysAbs = editOf.absent ? editOf.absent.system_qty : l.absent_days,
+      sysOt = editOf.ot ? editOf.ot.system_qty : r2(l.ot_minutes / 60);
+    const earnRows = [
+      line("earned", "المستحق عن الدورة", l.earned, { sign: 1, unit: "يوم", qty: l.employed_days, sysQty: sysDays, hint: `إجمالي الراتب ${money(l.gross)}`,
+        rate: (q) => (q >= l.cycle_days ? l.gross : Math.max(0, l.gross - l.gross / Number(S.meta.settings.day_divisor) * (l.cycle_days - q))) }),
+      line("ot", "أوفر تايم", l.ot_pay, { sign: 1, unit: "ساعة", qty: r2(l.ot_minutes / 60), sysQty: sysOt, hint: `الساعة بـ ${money(l.ot_rate)}`, rate: (q) => q * l.ot_rate })];
+    const dedRows = [
+      line("absent", "غياب", l.absent_deduction, { sign: -1, unit: "يوم", qty: l.absent_days, sysQty: sysAbs, hint: `اليوم بـ ${money(l.daily_wage)}`, rate: (q) => q * l.gross / Number(S.meta.settings.day_divisor) }),
+      line("late", "تأخير وخروج مبكر", l.late_deduction, { sign: -1, hint: l.late_minutes + l.early_minutes && !editOf.late ? hm(l.late_minutes + l.early_minutes) : null }),
+      l.unpaid_leave_deduction || editOf.unpaid ? line("unpaid", "إجازة بدون أجر", l.unpaid_leave_deduction, { sign: -1 }) : null,
+      l.sick_deduction || editOf.sick ? line("sick", "إجازة مرضية", l.sick_deduction, { sign: -1 }) : null,
+      l.advance_balance || editOf.advance ? line("advance", "قسط السلفة", l.advance_deduction, { sign: -1, hint: `المتبقي عليه ${money(l.advance_balance)}` }) : null,
+      l.gosi_employee || editOf.gosi ? line("gosi", "التأمينات", l.gosi_employee, { sign: -1 }) : null].filter(Boolean);
+
+    // additions and deductions, typed straight into the sheet
+    const ITEMS = [];
+    const list = h("div", { class: "pe-list" });
+    let itemsTouched = false;
+    const CATS = [["penalty", "جزاء (بعد تحقيق)"], ["damages", "تلفيات (المادة 91)"], ["consented", "بموافقة الموظف الخطية"], ["court", "حكم أو أمر قضائي"], ["other", "أخرى"]];
+    function item(a, fresh) {
+      const add = a.kind === "addition", retro = a.category === "retro";
+      const note = h("input", { type: "text", value: a.note || "", placeholder: add ? "اسمها، مثل: موظف الشهر" : "السبب، مثل: كسر أكواب", "aria-label": "الاسم في القسيمة", maxlength: 200, disabled: retro });
+      const amount = inp(a.amount || "", "المبلغ");
+      const cat = add || retro ? null : select("cat", CATS, a.category || "other", { "aria-label": "تصنيف الحسم" });
+      const ref = add || retro ? null : h("input", { type: "text", placeholder: "رقم أو تاريخ محضر التحقيق", "aria-label": "مرجع التحقيق", maxlength: 80 });
+      const it = { id: a.id, kind: a.kind, category: a.category || (add ? "bonus" : "other"), note, amount, cat, ref };
+      const quick = add && fresh ? h("div", { class: "pe-quick" }, [["موظف الشهر", "bonus"], ["مكافأة أداء", "bonus"], ["عيدية", "bonus"], ["بدل إضافي", "allowance"]].map(([t, c]) =>
+        h("button", { type: "button", text: t, onclick: () => { note.value = t; it.category = c; quick.remove(); amount.focus(); } }))) : null;
+      const sub = cat ? h("div", { class: "pe-sub" }, cat, ref) : null;
+      const syncCat = () => { if (cat) { it.category = cat.value; ref.classList.toggle("hidden", cat.value !== "penalty" || /مرجع:/.test(note.value)); } };
+      const del = h("button", { type: "button", class: "pe-del", "aria-label": "حذف", text: "حذف", onclick: () => { ITEMS.splice(ITEMS.indexOf(it), 1); el.remove(); itemsTouched = true; total(); } });
+      const el = h("div", { class: "pe-item" }, h("div", { class: "pe-row" }, note, h("label", { class: "pe-amt" }, h("span", { class: "sign", text: add ? "+" : "−" }), amount), del), quick, sub);
+      el.addEventListener("input", () => { itemsTouched = true; syncCat(); total(); });
+      el.addEventListener("change", syncCat);
+      syncCat();
+      ITEMS.push(it); list.appendChild(el);
+      if (fresh) { itemsTouched = true; note.focus(); }
+    }
+    const netOut = h("b", { class: "num" }), netSub = h("div", { class: "pe-hint" });
+    const fix = inp(editOf.net ? editOf.net.value : "", "الصافي الثابت");
+    fix.placeholder = "اختياري";
+    let fixTouched = false;
+    fix.addEventListener("input", () => { fixTouched = true; total(); });
+    function total() {
+      if (!FIELDS.length || !netOut) return;
+      let sum = FIELDS.reduce((s, f) => s + f.sign * val(f.amount), 0);
+      for (const it of ITEMS) sum += (it.kind === "addition" ? 1 : -1) * val(it.amount);
+      sum = r2(sum);
+      const fixed = fix.value !== "" ? r2(val(fix)) : null;
+      netOut.textContent = money(fixed === null ? sum : fixed);
+      const parts = [];
+      if (fixed !== null && fixed !== sum) parts.push(`بينضاف بند تسوية ${fixed > sum ? "+" : "−"}${money(Math.abs(fixed - sum))}`);
+      if (Math.abs((fixed === null ? sum : fixed) - l.system_net) >= 0.01) parts.push(`حساب النظام ${money(l.system_net)}`);
+      netSub.textContent = parts.join("، ");
+    }
+    const adjs = r.adjustments.filter((a) => a.employee_id === l.employee_id);
+    const reason = input("note", (l.edits || []).map((e) => e.note).find(Boolean) || "", { placeholder: "مثل: كان في مهمة خارج المقهى", maxlength: 200 });
+    const wasReason = reason.value;
+    const body = h("div", { class: "pay-edit" },
+      l.warnings.length ? h("ul", { class: "warn-list" }, l.warnings.map((w) => h("li", { text: w }))) : null,
+      h("h3", { text: "المستحقات" }), h("div", { class: "pe-list" }, earnRows),
+      h("h3", { text: "الحسميات" }), h("div", { class: "pe-list" }, dedRows),
+      h("h3", { text: "مكافآت وحسميات إضافية" }), list,
+      h("div", { class: "pe-add" }, h("button", { type: "button", class: "btn sm", text: "+ مكافأة أو إضافة", onclick: () => item({ kind: "addition" }, true) }),
+        h("button", { type: "button", class: "btn sm", text: "− حسم", onclick: () => item({ kind: "deduction" }, true) })),
+      h("div", { class: "pe-net" }, h("div", null, h("span", { text: "الصافي" }), netSub), netOut),
+      h("div", { class: "pe-list" }, h("div", { class: "pe-row" }, h("div", { class: "pe-label" }, h("span", { text: "ثبّت الصافي على مبلغ معين" }), h("div", { class: "pe-hint", text: "الفرق ينزل في القسيمة باسم تسوية الصافي. امسح المبلغ لو ما تبيه." })), h("label", { class: "pe-amt" }, fix))),
+      field("سبب التعديل", reason, "لك أنت بس، ما يطلع في قسيمة الموظف."),
+      h("p", { class: "small muted", text: `حضور ${l.attendance.present} يوم، تأخير في ${l.attendance.late_days} يوم، داوم ${l.attendance.off_worked} يوم راحة.` }));
+    for (const a of adjs) item(a);
+    FIELDS.forEach((f) => f.paint());
+    total();
+    modal(l.name_ar, body, [{ label: "حفظ", kind: "primary", run: async () => {
+      const send = { overrides: {}, note: reason.value.trim() };
+      const noteChanged = reason.value.trim() !== wasReason;
+      for (const f of FIELDS) {
+        if (!f.touched && !(noteChanged && f.mode !== "system")) continue;
+        send.overrides[f.field] = f.mode === "system" ? null : f.mode === "qty" ? { qty: val(f.qty) } : { amount: r2(val(f.amount)) };
+      }
+      if (fixTouched || (noteChanged && fix.value !== "")) send.overrides.net = fix.value === "" ? null : { amount: r2(val(fix)) };
+      if (itemsTouched) {
+        for (const it of ITEMS) {
+          if (!it.note.value.trim()) { it.note.focus(); throw new Error("اكتب اسم المكافأة أو سبب الحسم"); }
+          if (!(val(it.amount) > 0)) { it.amount.focus(); throw new Error(`اكتب مبلغ "${it.note.value.trim()}"`); }
+        }
+        send.items = ITEMS.map((it) => ({ id: it.id, kind: it.kind, category: it.category, note: it.note.value.trim(), amount: r2(val(it.amount)), reference: it.ref && !it.ref.classList.contains("hidden") ? it.ref.value.trim() : "" }));
+      }
+      if (!Object.keys(send.overrides).length && !send.items) return;
+      const d = await api("PUT", `/api/admin/payroll/runs/${r.id}/lines/${l.employee_id}`, send);
+      toast(`انحفظ. صافي ${l.name_ar} ${money(d.line.net)}`); route();
+    } }, { label: "إلغاء" }]);
+  }
+
   function lineDetail(l) {
     // zero lines are left out: the sheet shows only what changed this employee's pay
+    const q = (field, withQty, plain) => ((l.by_amount || []).includes(field) ? plain : withQty);
     const row = (label, v, sign, always) => (!always && !v) ? null :
       h("tr", null, h("td", { text: label }), h("td", { class: "end" }, h("span", { class: "num" }, (sign || "") + money(v))));
     const rows = [
       row("الأساسي", l.basic, "", true), row("السكن", l.housing), row("النقل", l.transport), row("بدلات أخرى", l.other_allowance), row("إجمالي الراتب", l.gross, "", true),
-      l.employed_days < l.cycle_days ? row(`المستحق عن ${l.employed_days} من ${l.cycle_days} يوم`, l.earned, "", true) : null,
-      row(`أوفر تايم ${hm(l.ot_minutes)} × ${money(l.ot_rate)} للساعة`, l.ot_pay, "+"),
+      l.earned !== l.gross ? row(q("earned", `المستحق عن ${l.employed_days} من ${l.cycle_days} يوم`, "المستحق لهذه الدورة"), l.earned, "", true) : null,
+      row(q("ot", `أوفر تايم ${hm(l.ot_minutes)} × ${money(l.ot_rate)} للساعة`, "أوفر تايم"), l.ot_pay, "+"),
       ...l.additions.map((a) => row(`إضافة: ${a.note}`, a.amount, "+")),
-      row(`غياب ${l.absent_days} يوم × ${money(l.daily_wage)}`, l.absent_deduction, "−"),
-      row(`تأخير وخروج مبكر ${hm(l.late_minutes + l.early_minutes)}`, l.late_deduction, "−"),
+      row(q("absent", `غياب ${l.absent_days} يوم × ${money(l.daily_wage)}`, "غياب"), l.absent_deduction, "−"),
+      row(q("late", `تأخير وخروج مبكر ${hm(l.late_minutes + l.early_minutes)}`, "تأخير وخروج مبكر"), l.late_deduction, "−"),
       row(`إجازة بدون أجر ${l.unpaid_leave_days} يوم`, l.unpaid_leave_deduction, "−"),
       row(`إجازة مرضية (¾ أجر: ${l.sick.three_quarters} يوم، بدون أجر: ${l.sick.unpaid})`, l.sick_deduction, "−"),
       ...l.advances.map((a) => row(`قسط سلفة (المتبقي بعده ${money(a.balance_after)})`, a.amount, "−")),
@@ -1398,6 +1546,7 @@
     modal(`${l.name_ar}، تفاصيل الراتب`, h("div", null,
       l.warnings.length ? h("ul", { class: "warn-list" }, l.warnings.map((w) => h("li", { text: w }))) : null,
       h("table", { class: "line-detail" }, h("tbody", null, rows)),
+      (l.edits || []).length ? h("ul", { class: "small muted", style: { paddingInlineStart: "18px" } }, l.edits.map((e) => h("li", { text: `${e.label}: حساب النظام ${money(e.system)}، والمعتمد ${money(e.value)}${e.note ? ` (${e.note})` : ""}` }))) : null,
       h("p", { class: "small muted", text: `حضور ${l.attendance.present} يوم، تأخير في ${l.attendance.late_days} يوم، داوم ${l.attendance.off_worked} يوم راحة.` })),
     [{ label: "إغلاق" }]);
   }

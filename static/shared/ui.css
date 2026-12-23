@@ -279,6 +279,8 @@ ol.steps li { margin-bottom: 8px; }
   .cards td:first-child { font-size: 17px; }
   .cards td:first-child::before { display: none; }
   .cards td[data-label=""]::before { display: none; }
+  .cards td:has(> .edited-tag) { justify-content: flex-start; gap: 8px; }
+  .cards td:has(> .edited-tag)::before { margin-inline-end: auto; }
   .cards td .btn-row { width: 100%; justify-content: stretch; }
   .cards td .btn-row .btn { flex: 1; min-height: 44px; font-size: 15px; border-radius: 12px; }
   .cards tr.click:hover td { background: transparent; }

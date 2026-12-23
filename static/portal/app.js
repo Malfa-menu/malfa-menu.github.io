@@ -50,7 +50,8 @@
     net: ["صافي الراتب", "Net pay"], print: ["طباعة", "Print"], earnings: ["المستحقات", "Earnings"], deductions_t: ["الحسميات", "Deductions"],
     total_earn: ["مجموع المستحقات", "Total earnings"], total_ded: ["مجموع الحسميات", "Total deductions"], salary_of: ["راتب {0}", "{0} salary"],
     basic: ["الأساسي", "Basic"], housing: ["بدل السكن", "Housing"], transport: ["بدل النقل", "Transport"], other: ["بدلات أخرى", "Other allowances"],
-    earned: ["المستحق عن {0} يوم", "Earned for {0} days"], ot_line: ["أوفر تايم ({0})", "Overtime ({0})"], absent_line: ["غياب ({0} يوم)", "Absence ({0} days)"],
+    earned: ["المستحق عن {0} يوم", "Earned for {0} days"], earned_plain: ["المستحق لهذه الدورة", "Earned this cycle"], ot_plain: ["أوفر تايم", "Overtime"],
+    absent_plain: ["غياب", "Absence"], late_plain: ["تأخير وخروج مبكر", "Late / early leave"], ot_line: ["أوفر تايم ({0})", "Overtime ({0})"], absent_line: ["غياب ({0} يوم)", "Absence ({0} days)"],
     late_line: ["تأخير وخروج مبكر ({0})", "Late / early leave ({0})"], unpaid_line: ["إجازة بدون أجر", "Unpaid leave"], sick_line: ["إجازة مرضية", "Sick leave"],
     advance_line: ["قسط سلفة", "Advance installment"], gosi_line: ["التأمينات الاجتماعية", "GOSI"], addition: ["إضافة: {0}", "Addition: {0}"],
     deduction: ["حسم: {0}", "Deduction: {0}"], no_payslips: ["ما فيه قسائم منشورة لسه", "No payslips yet"], no_docs: ["ما فيه وثائق مسجلة", "No documents on file"],
@@ -731,13 +732,14 @@
     backTo("#/payslips", t("payslips"));
     const d = await api("GET", `/api/portal/payslips/${id}`);
     const l = d.line;
+    const q = (field, withQty, plain) => ((l.by_amount || []).includes(field) ? plain : withQty);
     const line = (label, v, sign) => (Number(v) ? row(null, main(label), h("span", { class: "val num", text: (sign || "") + money(v) })) : null);
     const total = (label, v) => row({ cls: "total" }, main(label), h("b", { class: "num", text: money(v) }));
     const earnRows = [line(t("basic"), l.basic), line(t("housing"), l.housing), line(t("transport"), l.transport), line(t("other"), l.other_allowance),
-      l.employed_days < l.cycle_days ? line(t("earned", l.employed_days), l.earned) : null,
-      line(t("ot_line", hm(l.ot_minutes)), l.ot_pay, "+"), ...l.additions.map((a) => line(t("addition", a.note), a.amount, "+"))].filter(Boolean);
-    const earnTotal = (l.employed_days < l.cycle_days ? l.earned : l.gross) + l.ot_pay + l.additions.reduce((s, a) => s + a.amount, 0);
-    const dedItems = [[t("absent_line", l.absent_days), l.absent_deduction], [t("late_line", hm(l.late_minutes + l.early_minutes)), l.late_deduction],
+      l.earned !== l.gross ? line(q("earned", t("earned", l.employed_days), t("earned_plain")), l.earned) : null,
+      line(q("ot", t("ot_line", hm(l.ot_minutes)), t("ot_plain")), l.ot_pay, "+"), ...l.additions.map((a) => line(t("addition", a.note), a.amount, "+"))].filter(Boolean);
+    const earnTotal = l.earned + l.ot_pay + l.additions.reduce((s, a) => s + a.amount, 0);
+    const dedItems = [[q("absent", t("absent_line", l.absent_days), t("absent_plain")), l.absent_deduction], [q("late", t("late_line", hm(l.late_minutes + l.early_minutes)), t("late_plain")), l.late_deduction],
       [t("unpaid_line"), l.unpaid_leave_deduction], [t("sick_line"), l.sick_deduction], ...l.advances.map((a) => [t("advance_line"), a.amount]),
       ...l.deductions.map((a) => [t("deduction", a.note), a.amount]), [t("gosi_line"), l.gosi_employee]];
     const dedRows = dedItems.map(([k, v]) => line(k, v, "−")).filter(Boolean);

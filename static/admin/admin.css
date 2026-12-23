@@ -35,6 +35,7 @@ main { padding: 28px 36px 60px; min-width: 0; max-width: 1320px; width: 100%; }
 
 /* today: stat tiles like widgets */
 .ledger { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.ledger:has(> :nth-child(6)) { grid-template-columns: repeat(3, 1fr); }
 .ledger div { background: var(--card); border-radius: var(--r-lg); padding: 12px 16px 14px; }
 .ledger b { display: block; font-size: 30px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -.02em; order: 2; }
 .ledger span { font-size: 13px; color: var(--label-2); font-weight: 500; }
@@ -102,6 +103,41 @@ main { padding: 28px 36px 60px; min-width: 0; max-width: 1320px; width: 100%; }
 .line-detail { width: 100%; }
 .line-detail td { padding: 10px 2px; }
 .line-detail td:first-child { color: var(--label); }
+td.end .small { white-space: nowrap; }
+.edited-tag { display: inline-block; margin-top: 2px; padding: 1px 7px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--orange-soft); color: var(--orange-text); }
+
+/* editable pay sheet */
+.pay-edit h3 { margin: 18px 4px 8px; font-size: 14px; font-weight: 600; color: var(--label-2); }
+.pay-edit h3:first-child { margin-top: 0; }
+.pe-list { background: var(--fill); border-radius: 14px; }
+.pe-list:empty { display: none; }
+.pe-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; min-height: 54px; }
+.pe-list > * + * { border-top: 1px solid var(--sep); }
+.pe-label { flex: 1; min-width: 0; }
+.pe-hint { font-size: 12.5px; color: var(--label-2); line-height: 1.5; }
+.pe-row.changed .pe-label > span { font-weight: 700; }
+.pe-row.changed .pe-amt { box-shadow: inset 0 0 0 1.5px var(--brand); }
+.back-sys { border: 0; background: none; padding: 2px 0; font: inherit; color: var(--orange-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; text-align: start; }
+.pe-amt, .pe-qty { display: flex; align-items: center; gap: 4px; background: var(--card); border-radius: 10px; padding: 0 10px; height: 38px; flex: none; color: var(--label-2); font-size: 13px; }
+.pay-edit .pe-amt input, .pay-edit .pe-qty input { border: 0; background: none; padding: 0; height: 100%; min-height: 0; text-align: end; direction: ltr; font-variant-numeric: tabular-nums; font-size: 16px; color: var(--label);
+  -moz-appearance: textfield; appearance: textfield; box-shadow: none; }
+.pay-edit input::-webkit-inner-spin-button, .pay-edit input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.pe-amt input { width: 84px; } .pe-qty input { width: 44px; }
+.pe-amt:focus-within, .pe-qty:focus-within { box-shadow: inset 0 0 0 2px var(--tint); }
+.pay-edit .pe-amt input:focus, .pay-edit .pe-qty input:focus { outline: none; }
+.pe-amt .sign { width: 10px; text-align: center; }
+.pay-edit .pe-item .pe-row > input { flex: 1; min-width: 0; border: 0; background: none; padding: 0; height: 38px; font-size: 16px; color: var(--label); box-shadow: none; }
+.pe-del { border: 0; background: none; color: var(--red-text); font: inherit; font-size: 13.5px; padding: 8px 0; cursor: pointer; }
+.pe-quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 14px 12px; }
+.pe-quick button { border: 0; border-radius: 99px; padding: 7px 13px; background: var(--card); color: var(--label); font: inherit; font-size: 13.5px; cursor: pointer; }
+.pe-sub { display: flex; gap: 8px; padding: 0 14px 12px; }
+.pay-edit .pe-sub select, .pay-edit .pe-sub input { flex: 1; min-width: 0; background: var(--card); border: 0; border-radius: 10px; height: 38px; padding: 0 10px; font-size: 15px; color: var(--label); }
+.pe-add { display: flex; gap: 8px; margin-top: 10px; }
+.pe-net { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 20px 0 10px; padding: 14px 16px; border-radius: 16px; background: var(--charcoal); color: #fff; }
+.pe-net span { font-weight: 600; } .pe-net .pe-hint { color: rgba(255, 255, 255, .7); }
+.pe-net b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+.pay-edit > .field { margin-top: 14px; }
+
 .warn-list { margin: 0 0 12px; padding: 10px 14px 10px 14px; padding-inline-start: 30px; color: var(--orange); font-size: 14px; background: var(--orange-soft); border-radius: 12px; }
 
 /* login: charcoal, the wordmark, Salwa Palace along the bottom */
@@ -140,7 +176,7 @@ main { padding: 28px 36px 60px; min-width: 0; max-width: 1320px; width: 100%; }
   .tl-status { display: none; }
   .tl-axis .minor { display: none; }
   .tl-name { font-size: 14px; padding-inline-end: 6px; }
-  .ledger { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .ledger, .ledger:has(> :nth-child(6)) { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .board { padding: 14px 12px; }
   .mtab { position: fixed; bottom: 0; inset-inline: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr);
     padding: 7px 4px calc(4px + env(safe-area-inset-bottom)); background: var(--bar); border-top: .5px solid var(--sep);
