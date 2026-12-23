@@ -71,24 +71,70 @@ def mobile_allowed(emp, settings=None):
             and emp.get("status", "active") == "active")
 
 
-def week_of(emp):
+def _week(raw):
     try:
-        return json.loads(emp.get("default_week") or "{}")
+        return json.loads(raw or "{}")
     except ValueError:
         return {}
+
+
+FIRST_DAY = "2000-01-01"      # "since always", for the first version of a schedule
+
+
+def week_of(emp, day=None):
+    """The weekly schedule in force on a day (today by default). A new schedule never touches the days before it starts."""
+    r = db.q1("SELECT default_week FROM week_history WHERE employee_id=? AND effective_date <= ? ORDER BY effective_date DESC, id DESC LIMIT 1",
+              (emp["id"], str(day or db.today())))
+    return _week(r["default_week"] if r else emp.get("default_week"))
+
+
+def next_week(emp):
+    """The schedule that is set to start later, if any."""
+    r = db.q1("SELECT effective_date, default_week FROM week_history WHERE employee_id=? AND effective_date > ? ORDER BY effective_date LIMIT 1",
+              (emp["id"], db.today().isoformat()))
+    return {"date": r["effective_date"], "week": _week(r["default_week"])} if r else None
+
+
+def set_week(emp, week_json, effective, who):
+    """Start a new weekly schedule on a day. Whatever was planned from that day on is replaced."""
+    if not db.q1("SELECT 1 FROM week_history WHERE employee_id=?", (emp["id"],)):
+        db.x("INSERT INTO week_history(employee_id, effective_date, default_week, created_by, created_at) VALUES (?,?,?,?,?)",
+             (emp["id"], FIRST_DAY, emp.get("default_week") or "{}", who, db.now_s()))
+    db.x("DELETE FROM week_history WHERE employee_id=? AND effective_date >= ?", (emp["id"], str(effective)))
+    db.x("INSERT INTO week_history(employee_id, effective_date, default_week, created_by, created_at) VALUES (?,?,?,?,?)",
+         (emp["id"], str(effective), week_json, who, db.now_s()))
+
+
+SHIFT_TIMES = ("start_time", "end_time", "break_minutes", "day_overrides")
+
+
+def set_shift_times(old, new, effective, who):
+    """Start new times for a shift on a day; days already worked keep the times they were worked under."""
+    cols = "shift_id, effective_date, start_time, end_time, break_minutes, day_overrides, created_by, created_at"
+    if not db.q1("SELECT 1 FROM shift_history WHERE shift_id=?", (old["id"],)):
+        db.x(f"INSERT INTO shift_history({cols}) VALUES (?,?,?,?,?,?,?,?)", (old["id"], FIRST_DAY, *(old[k] for k in SHIFT_TIMES), who, db.now_s()))
+    db.x("DELETE FROM shift_history WHERE shift_id=? AND effective_date >= ?", (old["id"], str(effective)))
+    db.x(f"INSERT INTO shift_history({cols}) VALUES (?,?,?,?,?,?,?,?)", (old["id"], str(effective), *(new[k] for k in SHIFT_TIMES), who, db.now_s()))
 
 
 class Context:
     """Everything needed to compute attendance for a set of employees over a date range."""
 
-    def __init__(self, start, end, employees=None):
+    def __init__(self, start, end, employees=None, settings=None):
         self.start, self.end = labor.d(start), labor.d(end)
-        self.settings = db.get_settings()
+        self.settings = settings or db.get_settings()
         self.boundary = int(self.settings["day_boundary_hour"])
         self.shifts = load_shifts()
         self.employees = employees if employees is not None else db.q("SELECT * FROM employees")
         ids = [e["id"] for e in self.employees] or [0]
         marks = ",".join("?" * len(ids))
+        self.weeks, self.versions = {}, {}
+        for r in db.q(f"SELECT * FROM week_history WHERE employee_id IN ({marks}) ORDER BY effective_date, id", tuple(ids)):
+            self.weeks.setdefault(r["employee_id"], []).append((r["effective_date"], _week(r["default_week"])))
+        for r in db.q("SELECT * FROM shift_history ORDER BY effective_date, id"):
+            if r["shift_id"] in self.shifts:
+                self.versions.setdefault(r["shift_id"], []).append((r["effective_date"], dict(
+                    self.shifts[r["shift_id"]], **{k: r[k] for k in SHIFT_TIMES}, day_overrides_obj=_week(r["day_overrides"]))))
         s, e = self.start.isoformat(), self.end.isoformat()
         self.roster = {(r["employee_id"], r["date"]): r for r in db.q(
             f"SELECT * FROM roster WHERE employee_id IN ({marks}) AND date BETWEEN ? AND ?", (*ids, s, e))}
@@ -133,16 +179,32 @@ class Context:
                 return self.sources[(pin, key)]
         return None
 
+    @staticmethod
+    def _in_force(versions, day):
+        return next((v for since, v in reversed(versions) if since <= day.isoformat()), None)
+
+    def shift_on(self, sid, day):
+        """The shift with the times it had on that day."""
+        if not sid:
+            return None
+        return self._in_force(self.versions.get(int(sid), ()), day) or self.shifts.get(int(sid))
+
+    def week_on(self, emp, day):
+        found = self._in_force(self.weeks.get(emp["id"], ()), day)
+        return _week(emp.get("default_week")) if found is None else found
+
+    def usual(self, emp, day):
+        """The shift his weekly schedule gives him on that day, before any change made for the day itself."""
+        return self.shift_on(self.week_on(emp, day).get(str(day.weekday())), day)
+
     def scheduled(self, emp, day):
         """Returns (shift or None, source, is_cover). source: roster | default | none (no schedule at all)."""
         r = self.roster.get((emp["id"], day.isoformat()))
         if r is not None:
-            return (self.shifts.get(r["shift_id"]) if r["shift_id"] else None), "roster", bool(r.get("is_cover"))
-        wk = week_of(emp)
-        if not wk and emp["id"] not in self.any_roster:
+            return self.shift_on(r["shift_id"], day), "roster", bool(r.get("is_cover"))
+        if not self.week_on(emp, day) and emp["id"] not in self.any_roster:
             return None, "none", False
-        sid = wk.get(str(day.weekday()))
-        return (self.shifts.get(int(sid)) if sid else None), "default", False
+        return self.usual(emp, day), "default", False
 
 
 def _dedupe(stamps, seconds=90):
@@ -157,19 +219,26 @@ def _mins(a, b):
     return int(round((b - a).total_seconds() / 60.0))
 
 
-def _pairs(stamps):
-    """Pair punches in order (in, out, in, out...). Returns (pairs, complete)."""
-    if len(stamps) == 2 and _mins(stamps[0], stamps[1]) < MIN_PAIR_MINUTES:
-        return [], False
-    pairs = [(stamps[i], stamps[i + 1]) for i in range(0, len(stamps) - 1, 2)]
-    return pairs, len(stamps) % 2 == 0 and len(stamps) > 0
+def _pairs(stamps, on_shift):
+    """Turn a day's punches into (in, out) pairs. Returns (pairs, complete).
+    On a shift the first punch is the "in" and the last one the "out": a second tap in between changes nothing.
+    On a rest day or holiday every hour is paid, so punches pair in order; taps close together count as one."""
+    if on_shift:
+        done = len(stamps) > 1 and _mins(stamps[0], stamps[-1]) >= MIN_PAIR_MINUTES
+        return ([(stamps[0], stamps[-1])] if done else []), done
+    events = []
+    for t in stamps:
+        if not events or _mins(events[-1], t) >= MIN_PAIR_MINUTES:
+            events.append(t)
+    pairs = [(events[i], events[i + 1]) for i in range(0, len(events) - 1, 2)]
+    return pairs, len(events) % 2 == 0 and len(events) > 0
 
 
 def compute_day(ctx, emp, day, now=None, force_shift=None):
     now = now or db.now()
     s = ctx.settings
     iso = day.isoformat()
-    rec = {"date": iso, "weekday": day.weekday(), "status": "", "shift_id": None, "shift_name": None,
+    rec = {"date": iso, "weekday": day.weekday(), "status": "", "shift_id": None, "shift_name": None, "shift_name_en": None,
            "start": None, "end": None, "in": None, "out": None, "punches": [], "sources": [], "late": 0, "early": 0,
            "worked": 0, "ot": 0, "ot_kind": None, "sched_min": 0, "excess": 0, "on_shift": 0, "cover": False,
            "leave_type": None, "holiday": None, "flags": [], "note": None}
@@ -187,7 +256,7 @@ def compute_day(ctx, emp, day, now=None, force_shift=None):
     stamps = _dedupe(ctx.stamps(emp, iso))
     rec["punches"] = [t.strftime(FMT) for t in stamps]
     rec["sources"] = [ctx.source_of(emp, t) for t in stamps]
-    pairs, complete = _pairs(stamps)
+    pairs, complete = _pairs(stamps, bool(shift))
     worked = sum(_mins(a, b) for a, b in pairs)
     rec["worked"] = worked
     if stamps and not complete:
@@ -201,7 +270,7 @@ def compute_day(ctx, emp, day, now=None, force_shift=None):
     if shift:
         st, en = shift_window(shift, day, s)
         net = _mins(st, en) - int(shift["break_minutes"] or 0)
-        rec.update(shift_id=shift["id"], shift_name=shift["name"], start=st.strftime(FMT), end=en.strftime(FMT),
+        rec.update(shift_id=shift["id"], shift_name=shift["name"], shift_name_en=shift["name_en"] or shift["name"], start=st.strftime(FMT), end=en.strftime(FMT),
                    sched_min=max(net, 0), cover=cover)
     ov = ctx.overrides.get((emp["id"], iso))
     holiday = ctx.holidays.get(iso)
@@ -236,6 +305,7 @@ def compute_day(ctx, emp, day, now=None, force_shift=None):
                 rec.update(ot=worked, ot_kind="rest_day")
         else:
             rec["status"] = "off"
+            rec["given_rest"] = src == "roster" and ctx.usual(emp, day) is not None
         return rec
 
     st, en = shift_window(shift, day, s)
@@ -255,11 +325,11 @@ def compute_day(ctx, emp, day, now=None, force_shift=None):
 
     # A lone punch counts as the "in" when it is nearer the shift start, otherwise as the "out".
     first_is_in = True
-    if len(stamps) == 1 or (len(stamps) == 2 and not pairs):
+    if not complete:
         t = stamps[0]
         first_is_in = abs((t - st).total_seconds()) <= abs((en - t).total_seconds())
         if not first_is_in:
-            rec["in"], rec["out"] = None, t.strftime(FMT)
+            rec["in"], rec["out"] = None, stamps[-1].strftime(FMT)
     if first_is_in:
         late = _mins(st, stamps[0])
         if late > grace_l:
@@ -303,9 +373,16 @@ def day_cap_minutes(emp, day, s):
 
 
 def week_cap_minutes(emp, week_end, s):
-    if emp.get("is_muslim", 1) and in_ramadan(week_end, s):
-        return int(float(s.get("ramadan_weekly_hours", 36)) * 60)
-    return int(float(s.get("weekly_max_hours", 48)) * 60)
+    """48 hours, 36 in Ramadan. In a week that Ramadan starts or ends in, each Ramadan day lowers the cap by its own share,
+    so nobody gets overtime for working exactly his hours."""
+    cap = float(s.get("weekly_max_hours", 48)) * 60
+    if not emp.get("is_muslim", 1):
+        return int(cap)
+    ram = sum(1 for k in range(7) if in_ramadan(week_end - timedelta(days=k), s))
+    if not ram:
+        return int(cap)
+    ram_cap = float(s.get("ramadan_weekly_hours", 36)) * 60
+    return int(cap - (cap - ram_cap) * max(0, ram - 1) / 6) if ram < 7 else int(ram_cap)
 
 
 def weekly_excess(emp, days, s, period_start, period_end):
@@ -338,6 +415,21 @@ def _day_name(iso):
     return f"{AR_DAYS[d.weekday()]} {d.day}/{d.month}"
 
 
+def _nearest_shift(ctx, own, day, punches):
+    """The shift he worked on a swapped day: the one that starts nearest his first punch, his own when it fits.
+    Returns (shift, True) or (own, False) when no shift starts within two hours of it."""
+    if not punches:
+        return own, True
+    first = datetime.strptime(punches[0], FMT)
+
+    def gap(sh):
+        return abs((shift_window(sh, day, ctx.settings)[0] - first).total_seconds()) / 60
+    if gap(own) <= 120:
+        return own, True
+    near = min((ctx.shift_on(sid, day) for sid, sh in ctx.shifts.items() if sh["active"]), key=gap, default=own)
+    return (near, True) if gap(near) <= 120 else (own, False)
+
+
 def _swap_rest_days(ctx, emp, days, now):
     """Flexible rest day: in a Sun–Sat week, working the rest day and missing a working day is a swap agreed
     in the shop, not rest-day overtime plus an absence. Only a full week worked earns rest-day overtime."""
@@ -348,12 +440,26 @@ def _swap_rest_days(ctx, emp, days, now):
     for idx in weeks.values():
         worked_rest = [i for i in idx if days[i]["status"] == "off_worked" and not days[i]["cover"]]
         missed = [i for i in idx if days[i]["status"] == "absent" and "confirmed" not in days[i]["flags"]]
+        # The same thing arranged on the schedule: a cover on his rest day, and another day of the week given to him as rest.
+        covers = [i for i in idx if days[i]["cover"] and days[i]["punches"]]
+        given = [i for i in idx if days[i].get("given_rest")]
+        for ci, gi in zip(covers, given):
+            day = labor.d(days[ci]["date"])
+            came = compute_day(ctx, emp, day, now, force_shift=ctx.shift_on(days[ci]["shift_id"], day))
+            came["flags"].append("swap")
+            came.update(swap_with=days[gi]["date"], note="بدل راحته يوم " + _day_name(days[gi]["date"]))
+            days[ci] = came
         for wi, mi in zip(worked_rest, missed):
             gone = days[mi]
-            shift = ctx.shifts.get(gone["shift_id"])
+            day = labor.d(days[wi]["date"])
+            shift = ctx.shift_on(gone["shift_id"], day)
             if not shift:
                 continue
-            came = compute_day(ctx, emp, labor.d(days[wi]["date"]), now, force_shift=shift)
+            shift, known = _nearest_shift(ctx, shift, day, days[wi]["punches"])
+            came = compute_day(ctx, emp, day, now, force_shift=shift)
+            if not known:       # he came at a time no shift starts at: nothing to measure lateness against
+                came.update(late=0, early=0, status="present" if came["status"] == "late" else came["status"])
+                came["flags"].append("swap_other_time")
             came["flags"].append("swap")
             came["swap_with"] = gone["date"]
             came["note"] = "بدل راحته يوم " + _day_name(gone["date"])
@@ -373,15 +479,17 @@ def _apply_ot(ctx, emp, r):
     return r
 
 
-def compute(employees, start, end, now=None):
+def compute(employees, start, end, now=None, settings=None):
+    """Attendance per employee per day. `settings` lets a closed payroll be read with the rules it was closed under."""
     start, end = labor.d(start), labor.d(end)
-    flex = bool(db.get_settings().get("flexible_rest_day"))
+    settings = settings or db.get_settings()
+    flex = bool(settings.get("flexible_rest_day"))
     lo, hi = start, end
     if flex:
         # Swaps are settled per Sun–Sat week, so look at whole weeks and trim afterwards.
         lo = start - timedelta(days=(start.weekday() + 1) % 7)
         hi = end + timedelta(days=(5 - end.weekday()) % 7)
-    ctx = Context(lo, hi, employees)
+    ctx = Context(lo, hi, employees, settings)
     out = {}
     a, b = start.isoformat(), end.isoformat()
     for emp in ctx.employees:

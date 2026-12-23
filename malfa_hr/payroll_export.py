@@ -100,6 +100,18 @@ def _band(sh, ncols, title, sub, widths, logo_cols=2):
     sh.merge(3, logo_cols + 1, 3, last)
 
 
+def split_settled(run):
+    """Who left and was paid through a settlement is not paid again here: his row is left out and named in a note."""
+    gone = [ln["name_ar"] for ln in run["lines"] if ln.get("settled")]
+    note = f"خارج المسير: {'، '.join(gone)}. استلموا مستحقاتهم في تصفية نهاية الخدمة." if len(gone) > 1 else \
+        f"خارج المسير: {gone[0]}. استلم مستحقاته في تصفية نهاية الخدمة." if gone else None
+    return {**run, "lines": [ln for ln in run["lines"] if not ln.get("settled")]}, note
+
+
+def status_ar(run):
+    return f"تحوّل {day_ar(run['paid_at'][:10])}" if run.get("paid_at") else STATUS.get(run["status"], run["status"])
+
+
 def signers(run):
     """Who signs. Once the run went through the two steps in the system, their names and dates are printed."""
     if not run.get("submitted_by_name"):
@@ -123,6 +135,7 @@ def _sign(sh, r, ncols, labels):
 
 
 def to_xlsx(run, settings):
+    run, gone = split_settled(run)
     rows = [figures(ln) for ln in run["lines"]]
     company = settings.get("company_name_ar") or "ملفى"
     has = lambda k: any(x[k] for x in rows)
@@ -150,7 +163,7 @@ def to_xlsx(run, settings):
 
     # run details, in one line under the band
     sh.heights[6], sh.heights[7], sh.heights[8], sh.heights[9] = 10, 15, 21, 12
-    info = [("تاريخ الصرف", day_ar(run["pay_date"])), ("حالة المسير", STATUS.get(run["status"], run["status"])), ("عدد الموظفين", len(rows)),
+    info = [("تاريخ الصرف", day_ar(run["pay_date"])), ("حالة المسير", status_ar(run)), ("عدد الموظفين", len(rows)),
             ("التأمينات على المنشأة", None)]
     starts = [1, 3, 3 + (n - 2) // 4 + 1, 3 + 2 * ((n - 2) // 4 + 1), 3 + 3 * ((n - 2) // 4 + 1)]
     employer = r2(sum(ln.get("gosi_employer") or 0 for ln in run["lines"]))
@@ -230,6 +243,10 @@ def to_xlsx(run, settings):
         sh.set(r, 1, None, fill=SOFT)
         sh.set(r, 2, "خانات عدّلتها الإدارة بعد حساب النظام، وتفاصيلها في ورقة «التعديلات».", color=MUTED, size=9, indent=1)
         r += 1
+    if gone:
+        sh.heights[r] = 20
+        sh.set(r, 2, gone, color=MUTED, size=9, indent=1)
+        r += 1
     _sign(sh, r + 1, n, signers(run))
     sh.freeze = (hd, 2)
     sh.title_rows = (g, hd)
@@ -263,7 +280,8 @@ def to_xlsx(run, settings):
         s2.heights[r] = 25
         s2.freeze, s2.title_rows = (7, 0), (7, 7)
 
-    if any(ln.get("iban") for ln in run["lines"]):
+    # the transfer sheet exists only once the run is approved, so nobody pays from a draft
+    if run["status"] in ("approved", "published") and any(ln.get("iban") for ln in run["lines"]):
         s3 = book.sheet("التحويل البنكي")
         s3.widths = {1: 10, 2: 28, 3: 18, 4: 20, 5: 34, 6: 16}
         _band(s3, 6, "التحويل البنكي", f"الصرف {day_ar(run['pay_date'])}", s3.widths)
@@ -294,6 +312,7 @@ def _m(v):
 
 def to_docx(run, settings):
     R, P, C, T = office.run, office.par, office.cell, office.table
+    run, gone = split_settled(run)
     rows = [figures(ln) for ln in run["lines"]]
     has = lambda k: any(x[k] for x in rows)
     company = settings.get("company_name_ar") or "ملفى"
@@ -309,7 +328,7 @@ def to_docx(run, settings):
     doc.add(T(w, [band, rule], pad=200))
 
     tot = {k: r2(sum(x[k] or 0 for x in rows)) for k in ("gross", "earned", "ot", "adds", "absent", "late", "leave", "advance", "deds", "gosi", "total_ded", "net")}
-    info = [("تاريخ الصرف", day_ar(run["pay_date"])), ("حالة المسير", STATUS.get(run["status"], run["status"])),
+    info = [("تاريخ الصرف", day_ar(run["pay_date"])), ("حالة المسير", status_ar(run)),
             ("عدد الموظفين", str(len(rows))), ("صافي التحويل", f"{tot['net']:,.2f} ريال")]
     iw = [W // 4] * 3 + [W - 3 * (W // 4)]
     doc.add(P(after=60), T(iw, [office.row([C(P(R(k, 9.5, color=MUTED)) + P(R(v, 13, True), before=20), x) for (k, v), x in zip(info, iw)])]), P(after=60))
@@ -344,6 +363,9 @@ def to_docx(run, settings):
     employer = r2(sum(ln.get("gosi_employer") or 0 for ln in run["lines"]))
     if employer:
         doc.add(P(R(f"التأمينات على المنشأة {employer:,.2f} ريال، وهي خارج صافي التحويل.", 9, color=MUTED), before=40))
+
+    if gone:
+        doc.add(P(R(gone, 9, color=MUTED), before=40))
 
     ch = changes(run)
     if ch:

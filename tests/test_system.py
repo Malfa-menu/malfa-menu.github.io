@@ -1,5 +1,6 @@
 """End-to-end tests: python3 -m unittest discover -s tests -v"""
 import base64
+import datetime
 import io
 import json
 import os
@@ -171,7 +172,7 @@ def make_xlsx(rows):
 class T2Flow(Base):
     def emp(self, **kw):
         body = {"emp_no": kw.get("emp_no", "2001"), "device_pin": kw.get("pin", "21"), "name_ar": kw.get("name", "موظف تجربة"),
-                "name_en": "Test", "hire_date": kw.get("hire", "2026-01-01"), "basic": kw.get("basic", 3000),
+                "name_en": "Test", "hire_date": kw.get("hire", "2026-01-01"), "contract_end": "2028-12-31", "basic": kw.get("basic", 3000),
                 "housing": 750, "transport": 250, "gender": kw.get("gender", "M"), "is_saudi": kw.get("saudi", 0),
                 "default_week": kw.get("week", {"0": 1, "1": 1, "2": 1, "3": 1, "5": 1, "6": 1})}  # Friday (4) off
         st, d = self.admin.call("POST", "/api/admin/employees", body)
@@ -262,7 +263,7 @@ class T2Flow(Base):
 
     def test_c_portal(self):
         st, d = self.admin.call("POST", "/api/admin/employees", {"emp_no": "4001", "device_pin": "41", "name_ar": "سارة",
-                                                                  "hire_date": "2024-01-01", "gender": "F", "basic": 4000,
+                                                                  "hire_date": "2024-01-01", "contract_end": "2028-12-31", "gender": "F", "basic": 4000,
                                                                   "phone": "0551234567", "default_week": {"2": 1}})
         self.assertEqual(st, 200, d)
         pin = d["pin"]
@@ -584,7 +585,7 @@ class T6MobilePunch(Base):
 
     def test_mobile_punch(self):
         st, e = self.admin.call("POST", "/api/admin/employees", {
-            "emp_no": "7701", "name_ar": "موظف جوال", "hire_date": "2026-01-01", "basic": 3000,
+            "emp_no": "7701", "name_ar": "موظف جوال", "hire_date": "2026-01-01", "contract_end": "2028-12-31", "basic": 3000,
             "default_week": {"0": 1, "1": 1, "2": 1, "3": 1, "5": 1, "6": 1}})
         self.assertEqual(st, 200, e)
         c = self.portal("7701", e["pin"])
@@ -600,7 +601,7 @@ class T6MobilePunch(Base):
                                                                 "mobile_punch_lng": str(self.CAFE[1]), "mobile_punch_radius": "100"})
         self.assertEqual(st, 200, d)
         st, d = c.call("GET", "/api/portal/home")
-        self.assertEqual(d["mobile_punch"], {"enabled": True, "next": "in", "radius": 100, "last": None})
+        self.assertEqual(d["mobile_punch"], {"enabled": True, "next": "in", "state": "before", "radius": 100, "last": None})
         # 1.1 km away: refused, and the attempt is logged.
         st, d = c.call("POST", "/api/portal/punch", {"lat": self.CAFE[0] + 0.01, "lng": self.CAFE[1], "accuracy": 10})
         self.assertEqual(st, 400, d)
@@ -616,6 +617,15 @@ class T6MobilePunch(Base):
         self.assertEqual(row["source"], "mobile")
         st, d = c.call("POST", "/api/portal/punch", here)
         self.assertEqual(st, 429, d)    # one a minute
+        # A second tap before the shift ends is asked about, not recorded; confirmed, it is the punch-out.
+        db.x("UPDATE punches SET ts='2026-11-25 08:30:00' WHERE pin=?", (f"app-{e['id']}",))
+        st, d = c.call("POST", "/api/portal/punch", here)
+        self.assertEqual((st, d.get("needs_confirm"), d.get("shift_end")), (200, True, "2026-11-25 16:00:00"))
+        self.assertEqual(db.q1("SELECT COUNT(*) n FROM punches WHERE pin=?", (f"app-{e['id']}",))["n"], 1)
+        st, d = c.call("POST", "/api/portal/punch", dict(here, confirm=True))
+        self.assertEqual((d["ok"], d["kind"]), (True, "out"))
+        db.x("DELETE FROM punches WHERE pin=? AND ts LIKE '%12:00:00'", (f"app-{e['id']}",))
+        db.x("UPDATE punches SET ts='2026-11-25 12:00:00' WHERE pin=?", (f"app-{e['id']}",))
         st, d = c.call("GET", "/api/portal/home")
         self.assertEqual(d["mobile_punch"]["next"], "out")
         self.assertEqual(d["today"]["punches"], ["2026-11-25 12:00:00"])
@@ -674,7 +684,7 @@ class T7Exempt(Base):
 
     def test_exempt_manager(self):
         st, e = self.admin.call("POST", "/api/admin/employees", {
-            "emp_no": "7801", "name_ar": "مدير", "hire_date": "2026-01-01", "basic": 5000, "attendance_exempt": True})
+            "emp_no": "7801", "name_ar": "مدير", "hire_date": "2026-01-01", "contract_end": "2028-12-31", "basic": 5000, "attendance_exempt": True})
         self.assertEqual(st, 200, e)     # no weekly schedule required
         st, d = self.admin.call("GET", f"/api/admin/attendance?start=2026-11-20&end=2026-11-24&employee_id={e['id']}")
         days = d["employees"][0]["days"]
@@ -697,7 +707,7 @@ class T8FlexibleRest(Base):
 
     def emp(self, no, pin):
         st, e = self.admin.call("POST", "/api/admin/employees", {
-            "emp_no": no, "name_ar": "تبديل " + no, "hire_date": "2026-01-01", "basic": 3000, "device_pin": pin,
+            "emp_no": no, "name_ar": "تبديل " + no, "hire_date": "2026-01-01", "contract_end": "2028-12-31", "basic": 3000, "device_pin": pin,
             "default_week": {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "5": 1}})      # Sunday off
         self.assertEqual(st, 200, e)
         return e["id"]
@@ -752,7 +762,7 @@ class T9StaySignedIn(Base):
 
     def test_sliding_session(self):
         st, e = self.admin.call("POST", "/api/admin/employees", {
-            "emp_no": "7901", "name_ar": "دائم", "hire_date": "2026-01-01", "basic": 3000, "default_week": {"0": 1}})
+            "emp_no": "7901", "name_ar": "دائم", "hire_date": "2026-01-01", "contract_end": "2028-12-31", "basic": 3000, "default_week": {"0": 1}})
         c = Client(f"http://127.0.0.1:{self.port}")
         st, d = c.call("POST", "/api/portal/login", {"login": "7901", "pin": e["pin"]})
         self.assertEqual(st, 200, d)
@@ -849,7 +859,7 @@ class TAPayrollEdits(Base):
         # partial cycle by days
         self.put(a["id"], overrides={"earned": {"qty": 15}})
         l = get(a["id"])
-        self.assertAlmostEqual(l["earned"], 4000 - 4000 / 30 * 16, delta=0.01)
+        self.assertAlmostEqual(l["earned"], 4000 / 30 * 15, delta=0.01)      # 15 days worked of 31: 15 daily wages
         self.assertEqual(l["employed_days"], 15)
         self.put(a["id"], overrides={"earned": None})
 
@@ -1099,7 +1109,7 @@ class TDPages(Base):
                 html = r.read().decode()
                 self.assertEqual(r.headers["Cache-Control"], "no-cache")
             links = re.findall(r'"(/static/[^"]+\.(?:js|css)(?:\?[^"]*)?)"', html)
-            self.assertEqual(len(links), 4)
+            self.assertEqual(len(links), 5)
             for link in links:      # every file is asked for by version, so old and new files never mix
                 self.assertRegex(link, r"\?v=[0-9a-f]+$")
                 with urllib.request.urlopen(base + link) as r:
@@ -1116,3 +1126,297 @@ class TDPages(Base):
         for method, path, body in (("POST", "/api/admin/shifts", {"name": "x", "day_overrides": "x"}), ("POST", "/api/admin/import/punches", {"file": 5}),
                                    ("POST", "/api/admin/roster", {"employee_id": 1, "dates": True})):
             self.assertIn(call(method, path, body)[0], (400, 404), path)
+
+
+class TECouncil(Base):
+    """What the December 2026 council reproduced: money that went wrong around the calculation."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+    A, B = "2026-02-20", "2026-03-20"        # two cycles no other test uses
+
+    @classmethod
+    def ready(cls):
+        db.set_setting("tracking_start", "2026-01-01")
+        db.set_setting("payroll_approver", None)
+        db.set_setting("flexible_rest_day", True)
+
+    def come(self, pin, start, end, skip=(), extra=()):
+        """Morning shift on time every day except Fridays (off) and `skip`; `extra` adds whole mornings."""
+        rows = []
+        for day in labor.daterange(start, end):
+            if (day.weekday() != 4 and day.isoformat() not in skip) or day.isoformat() in extra:
+                rows += [{"pin": pin, "ts": f"{day} 08:30:00"}, {"pin": pin, "ts": f"{day} 16:00:00"}]
+        adms.ingest_punches(rows, "import", actor="test")
+
+    def close(self, cend):
+        rid = payroll.compute_run(cend, "test")
+        payroll.approve_run(rid, "test")
+        return rid
+
+    def drop(self, *emps):
+        """Leave nothing behind for the other tests."""
+        for e in emps:
+            db.x("UPDATE employees SET hire_date='2030-01-01' WHERE id=?", (e["id"],))
+
+    def test_a_schedule_is_dated(self):
+        self.ready()
+        e = mk_emp("7980", "7980")
+        self.come("7980", "2026-01-21", self.A)
+        before = line_for(e["id"], self.A)
+        # nights from the 10th: the first part of the cycle stays on mornings
+        attendance.set_week(e, json.dumps({str(d): 2 for d in (0, 1, 2, 3, 5, 6)}), "2026-02-21", "test")
+        db.x("UPDATE employees SET default_week=? WHERE id=?", (json.dumps({"0": 2}), e["id"]))
+        self.assertEqual(line_for(e["id"], self.A)["net"], before["net"])
+        # new shift times leave worked days alone
+        old = db.q1("SELECT * FROM shifts WHERE id=1")
+        attendance.set_shift_times(old, dict(old, start_time="07:00"), "2026-02-21", "test")
+        self.assertEqual(line_for(e["id"], self.A)["net"], before["net"])
+        self.assertEqual(attendance.Context("2026-02-22", "2026-02-22", [e]).shift_on(1, labor.d("2026-02-22"))["start_time"], "07:00")
+        db.x("DELETE FROM shift_history")
+        self.drop(e)
+
+    def test_b_raise_counts_from_its_day(self):
+        self.ready()
+        e = mk_emp("7981", "7981")                        # 4,000 a month
+        self.come("7981", "2026-02-21", self.B)           # 28-day cycle
+        base = line_for(e["id"], self.B)
+        self.assertEqual((base["earned"], base["segments"]), (4000, []))
+        db.x("INSERT INTO salary_history(employee_id, effective_date, basic, housing, transport, other_allowance) VALUES (?,?,3300,750,250,0)", (e["id"], "2026-03-11"))
+        l = line_for(e["id"], self.B)
+        self.assertEqual([(x["days"], x["gross"]) for x in l["segments"]], [(18, 4000), (10, 4300)])
+        self.assertAlmostEqual(l["earned"], 4000 + 10 * 300 / 30, places=2)
+        # a raise that has not started does not touch GOSI
+        s = db.q1("SELECT * FROM employees WHERE id=?", (e["id"],))
+        db.x("UPDATE employees SET is_saudi=1, basic=9000 WHERE id=?", (e["id"],))
+        self.assertAlmostEqual(line_for(e["id"], self.B)["gosi_employee"], (3300 + 750) * .0975, delta=.01)
+        db.x("UPDATE employees SET is_saudi=0, basic=? WHERE id=?", (s["basic"], e["id"]))
+        self.drop(e)
+
+    def test_c_days_worked_are_paid(self):
+        for days, want in ((31, 3000), (30, 3000), (15, 1500), (2, 200), (1, 100), (0, 0)):
+            self.assertAlmostEqual(payroll.pay_for_days(3000, 100, 31, days), want, places=2)
+        self.assertAlmostEqual(payroll.pay_for_days(3000, 100, 28, 27), 2900, places=2)     # a missing day still costs one day
+
+    def test_d_swap_on_another_shift(self):
+        self.ready()
+        e = mk_emp("7982", "7982")
+        # missed Wednesday morning, worked Friday (his day off) on the night shift instead
+        self.come("7982", "2026-01-21", self.A, skip=("2026-02-04",))
+        adms.ingest_punches([{"pin": "7982", "ts": "2026-02-06 15:58:00"}, {"pin": "7982", "ts": "2026-02-07 02:01:00"}], "import", actor="test")
+        r = day_for(e["id"], "2026-02-06")
+        self.assertEqual((r["status"], r["late"], r["shift_id"]), ("present", 0, 2))
+        self.assertIn("swap", r["flags"])
+        self.drop(e)
+
+    def test_e_second_tap_and_both_punches(self):
+        self.ready()
+        e = mk_emp("7983", "7983")
+        for t in ("08:30:00", "08:34:00", "16:01:00"):
+            db.x("INSERT INTO punches(pin, ts, source, created_at) VALUES ('7983', ?, 'mobile', '')", (f"2026-02-10 {t}",))
+        r = day_for(e["id"], "2026-02-10")
+        self.assertEqual((r["status"], r["in"][11:16], r["out"][11:16], r["flags"]), ("present", "08:30", "16:01", []))
+        self.drop(e)
+
+    def test_f_arranged_swap_is_not_overtime(self):
+        """Two people exchange rest days inside one week through the site: six days each, no overtime."""
+        self.ready()
+        from malfa_hr import api_admin
+        a = mk_emp("7984", "7984", week={str(d): 1 for d in range(7) if d != 6})        # Sunday off
+        b = mk_emp("7985", "7985", week={str(d): 1 for d in range(7) if d != 1})        # Tuesday off
+        for day in ("2026-02-08", "2026-02-10"):
+            api_admin.apply_swap({"id": 1, "requester_id": a["id"], "target_id": b["id"], "date": day}, "test")
+        rows = []
+        for day in labor.daterange("2026-02-08", "2026-02-14"):
+            for pin, off in (("7984", "2026-02-10"), ("7985", "2026-02-08")):
+                if day.isoformat() != off:
+                    rows += [{"pin": pin, "ts": f"{day} 08:30:00"}, {"pin": pin, "ts": f"{day} 16:00:00"}]
+        adms.ingest_punches(rows, "import", actor="test")
+        for e in (a, b):
+            days = attendance.compute([e], "2026-02-08", "2026-02-14")[e["id"]]
+            self.assertEqual((sum(x["ot"] for x in days), sum(x["status"] == "present" for x in days), sum(x["status"] == "off" for x in days)), (0, 6, 1))
+        db.x("DELETE FROM roster WHERE employee_id IN (?,?)", (a["id"], b["id"]))
+        self.drop(a, b)
+
+    def test_g_closed_cycles_settle_themselves(self):
+        """A rest day swapped across the 20th, a backdated raise and a late holiday all reach the next payroll, once."""
+        self.ready()
+        e = mk_emp("7986", "7986")
+        self.come("7986", "2026-01-21", self.A, skip=("2026-02-19",))       # absent on Thursday 19 Feb, inside the cycle
+        rid = self.close(self.A)
+        self.assertEqual([x for x in payroll.get_run(rid)["lines"] if x["employee_id"] == e["id"]][0]["absent_days"], 1)
+        # he came on Friday the 20th instead? no: the punch file for the 19th simply arrived late
+        adms.ingest_punches([{"pin": "7986", "ts": "2026-02-19 08:30:00"}, {"pin": "7986", "ts": "2026-02-19 16:00:00"}], "import", actor="test")
+        self.come("7986", "2026-02-21", self.B)
+        nxt = payroll.compute_run(self.B, "test")
+        line = [x for x in payroll.get_run(nxt)["lines"] if x["employee_id"] == e["id"]][0]
+        self.assertEqual([(a["category"], a["amount"]) for a in line["additions"]], [("retro", 133.33)])
+        # calculating again adds nothing; waived by hand it does not come back
+        payroll.compute_run(self.B, "test")
+        got = db.q("SELECT * FROM pay_adjustments WHERE employee_id=? AND retro_for=?", (e["id"], self.A))
+        self.assertEqual(len(got), 1)
+        with db.tx():
+            payroll.drop_adjustment(got[0])
+        payroll.compute_run(self.B, "test")
+        self.assertEqual([x for x in payroll.get_run(nxt)["lines"] if x["employee_id"] == e["id"]][0]["additions"], [])
+        # stricter rules later do not fine a closed month
+        db.set_setting("grace_late_minutes", 0)
+        self.assertEqual(payroll.retro_since("2026-01-21", "test", [e["id"]]), [])
+        db.set_setting("grace_late_minutes", 10)
+        db.x("DELETE FROM payroll_runs WHERE id IN (?,?)", (rid, nxt))
+        self.drop(e)
+
+    def test_h_settlement_pays_once(self):
+        self.ready()
+        e = mk_emp("7987", "7987", hire="2023-01-01", contract_type="fixed", contract_end="2027-01-27")
+        db.x("INSERT INTO advances(employee_id, amount, months, employee_consent, status, approved_amount, monthly_installment, start_cycle, created_at) "
+             "VALUES (?,2000,4,1,'approved',2000,500,?,?)", (e["id"], self.A, db.now_s()))
+        self.come("7987", "2026-01-21", "2026-02-10")
+        url = f"/api/admin/employees/{e['id']}/settlement"
+        self.assertEqual(self.admin.call("GET", url)[0], 400)                       # a reason must be chosen
+        st, d = self.admin.call("GET", url + "?end_date=2026-02-10&reason=employer_termination")
+        self.assertEqual(st, 200, d)
+        self.assertGreater(d["art77_estimate"], 40000)                              # 11.5 months left on a fixed contract
+        self.assertAlmostEqual(sum(x["amount"] for x in d["salary_rows"]), d["salary_part"], places=2)
+        self.assertAlmostEqual(d["salary_part"] + d["eos"]["award"] + d["leave_compensation"], d["total"], places=2)
+        self.assertIn(-2000, [x["amount"] for x in d["salary_rows"]])
+        st, r = self.admin.call("POST", url, {"end_date": "2026-02-10", "reason": "employer_termination", "total": d["total"]})
+        self.assertEqual(st, 200, r)
+        rid = payroll.compute_run(self.A, "test")
+        l = [x for x in payroll.get_run(rid)["lines"] if x["employee_id"] == e["id"]][0]
+        self.assertEqual((l["net"], l["advance_deduction"], l["settled"]["id"]), (0, 0, r["id"]))
+        self.assertEqual(db.q1("SELECT status FROM advances WHERE employee_id=?", (e["id"],))["status"], "paid_off")
+        self.assertEqual(self.admin.call("GET", url)[1]["total"], d["total"])       # printed from the stored copy
+        # the file for the bank and the printed run leave him out, and say why
+        from malfa_hr import payroll_export
+        run = payroll.get_run(rid)
+        run["lines"].append(dict(run["lines"][0], settled=None, name_ar="باقي في الدوام", emp_no="1", iban="SA0000000000000000000000"))
+        for build, part in ((payroll_export.to_xlsx, "xl/worksheets/sheet1.xml"), (payroll_export.to_docx, "word/document.xml")):
+            z = zipfile.ZipFile(io.BytesIO(build(run, db.get_settings())))
+            text = z.read(part).decode() + (z.read("xl/sharedStrings.xml").decode() if "xl/sharedStrings.xml" in z.namelist() else "")
+            self.assertIn("خارج المسير", text)
+            self.assertIn("باقي في الدوام", text)
+        book = lambda st: zipfile.ZipFile(io.BytesIO(payroll_export.to_xlsx(dict(run, status=st), db.get_settings()))).read("xl/workbook.xml").decode()
+        self.assertNotIn("التحويل البنكي", book("draft"))                            # nobody pays from a draft
+        self.assertIn("التحويل البنكي", book("approved"))
+        # a mistake can be undone until it is paid
+        st, x = self.admin.call("POST", f"/api/admin/settlements/{r['id']}/cancel", {})
+        self.assertEqual(st, 200, x)
+        self.assertEqual(payroll.advance_balance(db.q1("SELECT * FROM advances WHERE employee_id=?", (e["id"],))), 2000)
+        db.x("DELETE FROM payroll_runs WHERE id=?", (rid,))
+        self.drop(e)
+
+    def test_i_paid_runs_stay_closed(self):
+        self.ready()
+        e = mk_emp("7988", "7988")
+        self.come("7988", "2026-01-21", self.A)
+        rid = self.close(self.A)
+        payroll.mark_paid(rid, "test", {"name": "محمد"})
+        with self.assertRaises(payroll.PayrollError):
+            payroll.reopen_run(rid, "test")
+        payroll.mark_paid(rid, "test", {"name": "محمد"}, False)
+        net = payroll.get_run(rid)["totals"]["net"]
+        payroll.reopen_run(rid, "test")
+        kept = db.q1("SELECT * FROM payroll_versions WHERE run_id=?", (rid,))
+        self.assertEqual(json.loads(kept["totals"])["net"], net)                    # what was approved stays on record
+        db.x("DELETE FROM payroll_runs WHERE id=?", (rid,))
+        # a cycle that is still running cannot be closed by accident
+        cur = payroll.compute_run("2026-12-20", "test")
+        with self.assertRaises(payroll.PayrollError):
+            payroll.approve_run(cur, "test")
+        db.x("DELETE FROM payroll_runs WHERE id=?", (cur,))
+        self.drop(e)
+
+    def test_j_two_people_one_sheet(self):
+        self.ready()
+        e = mk_emp("7989", "7989")
+        self.come("7989", "2026-01-21", self.A)
+        rid = payroll.compute_run(self.A, "test")
+        seen = [x for x in payroll.get_run(rid)["lines"] if x["employee_id"] == e["id"]][0]["edit_key"]
+        bonus = lambda n, a: {"kind": "addition", "category": "bonus", "amount": a, "note": n, "id": None}
+        payroll.save_line(rid, e["id"], {}, [bonus("مناوبة", 200)], None, "one", seen=seen)
+        with self.assertRaises(payroll.PayrollError):
+            payroll.save_line(rid, e["id"], {}, [bonus("أداء", 100)], None, "two", seen=seen)
+        self.assertEqual([a["amount"] for a in payroll.preview(self.A, [e["id"]])[0]["additions"]], [200])
+        db.x("DELETE FROM payroll_runs WHERE id=?", (rid,))
+        self.drop(e)
+
+    def test_k_confirmed_absence_and_ramadan_week(self):
+        self.ready()
+        e = mk_emp("7990", None)                                                    # no device number, never punched
+        for day in ("2026-02-02", "2026-02-03"):
+            db.x("INSERT INTO attendance_overrides(employee_id, date, status) VALUES (?,?,'confirmed')", (e["id"], day))
+        l = line_for(e["id"], self.A)
+        self.assertEqual((l["absent_days"], l["absent_dates"]), (2, ["2026-02-02", "2026-02-03"]))
+        s = dict(db.get_settings(), ramadan_start="2026-02-18", ramadan_end="2026-03-19", weekly_max_hours=48, ramadan_weekly_hours=36)
+        caps = {d: attendance.week_cap_minutes({"is_muslim": 1}, labor.d(d), s) / 60 for d in ("2026-02-14", "2026-02-21", "2026-02-28")}
+        self.assertEqual(caps, {"2026-02-14": 48, "2026-02-21": 42, "2026-02-28": 36})   # Wed 18 Feb: four Ramadan days in that week
+        # unpaid leave: only the part of one leave beyond 20 days stops the service
+        self.assertEqual(labor.suspended_days([("2026-01-01", "2026-01-10"), ("2026-05-01", "2026-05-10"), ("2026-06-01", "2026-06-30")]), 10)
+        self.assertEqual(labor.eos_award(4000, "2021-01-01", "2025-12-31", "resignation")["factor"], round(1 / 3, 4))
+        self.drop(e)
+
+    def test_n_final_check(self):
+        """What the last review reproduced: money counted twice or lost at the edges."""
+        self.ready()
+        # a raise in the same cycle as joining: 7 days, 3 of them at the new salary
+        e = mk_emp("7993", "7993", hire="2026-02-14", basic=3000, housing=0, transport=0, other_allowance=0)
+        self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"basic": 3600, "salary_effective": "2026-02-18"})
+        self.come("7993", "2026-02-14", "2026-02-20", extra=("2026-02-20",))
+        l = [x for x in payroll.preview(self.A) if x["employee_id"] == e["id"]][0]
+        self.assertAlmostEqual(l["earned"], 7 * 100 + 3 * 20, places=2)
+        # an edited correction stays edited
+        rid = self.close(self.A)
+        db.x("INSERT INTO pay_adjustments(employee_id, cycle_end, kind, amount, note, category, retro_for, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+             (e["id"], self.B, "deduction", 100, "تسوية", "retro", self.A, "test", db.now_s()))
+        b = payroll.compute_run(self.B, "test")
+        items = [dict(a, amount=40) for a in db.q("SELECT id, kind, amount, note, category FROM pay_adjustments WHERE employee_id=? AND cycle_end=? AND void IS NULL", (e["id"], self.B)) if a["amount"] == 100]
+        if items:
+            payroll.save_line(b, e["id"], {}, items, None, "test")
+            waived = db.q1("SELECT amount FROM pay_adjustments WHERE employee_id=? AND void='waived' AND retro_for=?", (e["id"], self.A))
+            self.assertAlmostEqual(waived["amount"], 60, places=2)
+        # a planned raise is not dropped by another edit
+        ahead = (labor.d(db.today()) + datetime.timedelta(days=60)).isoformat()
+        self.assertEqual(self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"basic": 4000, "salary_effective": ahead})[0], 200)
+        self.assertEqual(self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"transport": 50})[0], 400)
+        db.x("DELETE FROM payroll_runs WHERE id IN (?,?)", (rid, b))
+        db.x("DELETE FROM pay_adjustments WHERE employee_id=?", (e["id"],))
+        self.drop(e)
+
+    def test_m_news_put_away_stays_away(self):
+        self.ready()
+        e = mk_emp("7992", "7992")
+        db.x("UPDATE employees SET must_change_pin=0, pin_hash=? WHERE id=?", (security.hash_secret("864209"), e["id"]))
+        me = Client(f"http://127.0.0.1:{self.port}")
+        self.assertEqual(me.call("POST", "/api/portal/login", {"login": "7992", "pin": "864209"})[0], 200)
+        day = labor.d(db.today()) + datetime.timedelta(days=40)
+        lid = me.call("POST", "/api/portal/leaves", {"leave_type": "unpaid", "start_date": str(day), "end_date": str(day)})[1]["id"]
+        self.assertEqual(self.admin.call("POST", f"/api/admin/leaves/{lid}/decide", {"decision": "rejected", "note": "الشفت ناقص"})[0], 200)
+        self.assertEqual(self.admin.call("POST", "/api/admin/announcements", {"title": "اجتماع", "title_en": "Meeting", "body": "الأحد"})[0], 200)
+        news = me.call("GET", "/api/portal/home")[1]["news"]
+        by = {x["kind"]: x for x in news}
+        self.assertEqual((by["leave"]["status"], by["leave"]["admin_note"], by["announcement"]["title_en"]), ("rejected", "الشفت ناقص", "Meeting"))
+        self.assertEqual(me.call("POST", "/api/portal/news-seen", {"keys": [by["leave"]["key"]]})[0], 200)
+        left = [x["kind"] for x in me.call("GET", "/api/portal/home")[1]["news"]]
+        self.assertNotIn("leave", left)
+        self.assertIn("announcement", left)
+        self.assertEqual(me.call("POST", "/api/portal/news-seen", {"keys": "x"})[0], 400)
+        self.drop(e)
+
+    def test_l_supervisor_and_reports(self):
+        db.x("INSERT INTO admins(username, name, pass_hash, role, must_change, created_at) VALUES ('sup9','مشرف',?,'supervisor',0,?)",
+             (security.hash_secret("Super-2026-x"), db.now_s()))
+        c = Client(f"http://127.0.0.1:{self.port}")
+        self.assertEqual(c.call("POST", "/api/admin/login", {"username": "sup9", "password": "Super-2026-x"})[0], 200)
+        e = mk_emp("7991", "7991")
+        self.assertEqual(c.call("POST", f"/api/admin/employees/{e['id']}/reset-pin", {})[0], 403)
+        self.assertEqual(c.call("GET", "/api/admin/reports/cycle")[0], 403)
+        st, d = self.admin.call("GET", "/api/admin/reports/cycle?cycle_end=2026-02-20")
+        self.assertEqual((st, d["start"], d["end"]), (200, "2026-01-21", "2026-02-20"))
+        for path in ("/api/admin/reports/cycle.xlsx?cycle_end=2026-02-20", "/api/admin/reports/inspection.xlsx?start=2026-02-01&end=2026-02-28"):
+            with self.admin.op.open(self.admin.base + path) as r:
+                self.assertIn("xl/workbook.xml", zipfile.ZipFile(io.BytesIO(r.read())).namelist())
+        st, d = self.admin.call("GET", "/api/admin/audit")
+        self.assertEqual(st, 200)
+        raw = [x["text"] for x in d["log"] if re.fullmatch(r"[a-z_.]+", x["text"])]
+        self.assertEqual(raw, [])                                                   # every action reads as a sentence
+        self.drop(e)

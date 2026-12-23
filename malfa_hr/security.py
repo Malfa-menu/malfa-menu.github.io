@@ -125,6 +125,13 @@ class Throttle:
                 self.locked[key] = t + self.lock
                 self.fails[key] = []
 
+    def left(self, key):
+        """How many tries remain before the lock."""
+        with self.mu:
+            if self.locked.get(key, 0) > time.time():
+                return 0
+            return self.limit - len([x for x in self.fails.get(key, []) if time.time() - x < self.window])
+
     def ok(self, key):
         with self.mu:
             self.fails.pop(key, None)

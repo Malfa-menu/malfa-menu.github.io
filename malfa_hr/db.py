@@ -117,6 +117,30 @@ CREATE TABLE IF NOT EXISTS ot_overrides (
   id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, item TEXT NOT NULL, minutes INTEGER NOT NULL,
   note TEXT, created_by TEXT, created_at TEXT, UNIQUE(employee_id, item));
 
+CREATE TABLE IF NOT EXISTS week_history (
+  id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, effective_date TEXT NOT NULL, default_week TEXT NOT NULL,
+  created_by TEXT, created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_week_hist ON week_history(employee_id, effective_date);
+
+CREATE TABLE IF NOT EXISTS news_seen (             -- what an employee has put away from "new for you"
+  employee_id INTEGER NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (employee_id, key));
+CREATE TABLE IF NOT EXISTS shift_history (
+  id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL, effective_date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+  break_minutes INTEGER NOT NULL DEFAULT 0, day_overrides TEXT NOT NULL DEFAULT '{}', created_by TEXT, created_at TEXT);
+
+CREATE TABLE IF NOT EXISTS advance_payments (
+  id INTEGER PRIMARY KEY, advance_id INTEGER NOT NULL, amount REAL NOT NULL, date TEXT NOT NULL, note TEXT,
+  created_by TEXT, created_at TEXT);
+
+CREATE TABLE IF NOT EXISTS settlements (
+  id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, end_date TEXT NOT NULL, reason TEXT NOT NULL,
+  cycle_end TEXT NOT NULL, data TEXT NOT NULL, total REAL NOT NULL,
+  created_by TEXT, created_by_name TEXT, created_at TEXT, paid_at TEXT, UNIQUE(employee_id));
+
+CREATE TABLE IF NOT EXISTS payroll_versions (
+  id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, status TEXT, totals TEXT, lines TEXT NOT NULL,
+  created_by TEXT, created_at TEXT);
+
 CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL, doc_type TEXT NOT NULL,
   number TEXT, issue_date TEXT, expiry_date TEXT, file_name TEXT, file_orig TEXT,
@@ -277,6 +301,7 @@ DEFAULT_SETTINGS = {
     "mobile_punch_lat": "",         # café location; a phone punch counts only within the radius below
     "mobile_punch_lng": "",
     "mobile_punch_radius": 100,     # metres
+    "max_advance_salaries": 1,      # the most an employee can ask for, in monthly wages
 }
 
 
@@ -315,6 +340,17 @@ MIGRATIONS = [
     ("payroll_runs", "return_note", "TEXT"),
     ("payroll_runs", "returned_by_name", "TEXT"),
     ("payroll_runs", "returned_at", "TEXT"),
+    ("swap_requests", "admin_note", "TEXT"),
+    ("attendance_requests", "time_out", "TEXT"),    # "I worked but did not punch" carries both times
+    ("employees", "job_title_en", "TEXT"),
+    ("announcements", "title_en", "TEXT"),
+    ("announcements", "body_en", "TEXT"),
+    ("payroll_runs", "submit_note", "TEXT"),        # what the preparer writes to the approver
+    ("payroll_versions", "note", "TEXT"),
+    ("payroll_runs", "paid_at", "TEXT"),            # the day the transfer was made
+    ("payroll_runs", "paid_by_name", "TEXT"),
+    ("payroll_runs", "rules", "TEXT"),              # the settings it was closed under
+    ("pay_adjustments", "void", "TEXT"),            # 'waived' by the management, or 'settlement:<id>' paid in a final settlement
 ]
 
 

@@ -7,40 +7,40 @@ from datetime import date, timedelta
 # paid: full | none | sick (Art. 117 tiers)
 LEAVE_TYPES = {
     "annual":      {"ar": "إجازة سنوية", "en": "Annual leave", "paid": "full", "balance": True,
-                    "article": "109", "note_ar": "21 يومًا في السنة، و30 يومًا بعد إكمال 5 سنوات"},
+                    "article": "109", "note_ar": "بأجر كامل من رصيدك: 21 يوم في السنة، و30 يوم بعد 5 سنوات", "note_en": "Full pay, from your balance: 21 days a year, 30 after 5 years."},
     "sick":        {"ar": "إجازة مرضية", "en": "Sick leave", "paid": "sick", "article": "117",
-                    "note_ar": "أول 30 يومًا بأجر كامل، ثم 60 يومًا بثلاثة أرباع الأجر، ثم 30 يومًا بدون أجر خلال السنة", "attachment": True},
-    "marriage":    {"ar": "إجازة زواج", "en": "Marriage leave", "paid": "full", "max_days": 5, "article": "113"},
+                    "note_ar": "أول 30 يوم في السنة بأجر كامل، ثم 60 يوم بـ75%، ثم 30 يوم بدون أجر", "note_en": "Per year: first 30 days full pay, next 60 days 75%, next 30 days unpaid.", "attachment": True},
+    "marriage":    {"ar": "إجازة زواج", "en": "Marriage leave", "paid": "full", "max_days": 5, "article": "113", "note_ar": "5 أيام بأجر كامل", "note_en": "5 days at full pay."},
     "bereavement": {"ar": "إجازة وفاة (الزوج أو الأصول أو الفروع)", "en": "Bereavement (spouse, parent or child)",
-                    "paid": "full", "max_days": 5, "article": "113"},
+                    "paid": "full", "max_days": 5, "article": "113", "note_ar": "5 أيام بأجر كامل", "note_en": "5 days at full pay."},
     "bereavement_sibling": {"ar": "إجازة وفاة (الأخ أو الأخت)", "en": "Bereavement (brother or sister)",
-                            "paid": "full", "max_days": 3, "article": "113"},
+                            "paid": "full", "max_days": 3, "article": "113", "note_ar": "3 أيام بأجر كامل", "note_en": "3 days at full pay."},
     "paternity":   {"ar": "إجازة مولود", "en": "Paternity leave", "paid": "full", "max_days": 3, "article": "113",
-                    "note_ar": "تُستخدم خلال 7 أيام من تاريخ الولادة", "gender": "M"},
+                    "note_ar": "بأجر كامل، خلال 7 أيام من الولادة", "note_en": "Full pay, within 7 days of the birth.", "gender": "M"},
     "maternity":   {"ar": "إجازة وضع", "en": "Maternity leave", "paid": "full", "max_days": 84, "article": "151",
-                    "note_ar": "12 أسبوعًا بأجر كامل، منها 6 أسابيع إلزامية بعد الولادة", "gender": "F"},
+                    "note_ar": "12 أسبوع بأجر كامل، منها 6 إلزامية بعد الولادة", "note_en": "12 weeks at full pay, 6 of them after the birth.", "gender": "F"},
     "hajj":        {"ar": "إجازة حج", "en": "Hajj leave", "paid": "full", "max_days": 15, "article": "114",
-                    "note_ar": "مرة واحدة بعد سنتين متصلتين من الخدمة، من 10 إلى 15 يومًا"},
+                    "note_ar": "بأجر كامل، مرة واحدة بعد سنتين من الخدمة، من 10 إلى 15 يوم", "note_en": "Full pay, once, after 2 years of service, 10 to 15 days."},
     "iddah":       {"ar": "إجازة عدة (المسلمة)", "en": "Iddah leave (Muslim)", "paid": "full", "max_days": 130, "article": "160",
-                    "note_ar": "4 أشهر و10 أيام بأجر كامل", "gender": "F"},
+                    "note_ar": "4 أشهر و10 أيام بأجر كامل", "note_en": "4 months and 10 days at full pay.", "gender": "F"},
     "iddah_other": {"ar": "إجازة عدة (غير المسلمة)", "en": "Iddah leave (non-Muslim)", "paid": "full", "max_days": 15, "article": "160",
-                    "gender": "F"},
-    "exam":        {"ar": "إجازة امتحان", "en": "Exam leave", "paid": "full", "article": "115"},
-    "unpaid":      {"ar": "إجازة بدون أجر", "en": "Unpaid leave", "paid": "none", "article": "116"},
+                    "gender": "F", "note_ar": "15 يوم بأجر كامل", "note_en": "15 days at full pay."},
+    "exam":        {"ar": "إجازة امتحان", "en": "Exam leave", "paid": "full", "article": "115", "note_ar": "بأجر كامل إذا الإدارة موافقة على الدراسة، مع إثبات الامتحان", "note_en": "Full pay when the café agreed to your studies. Attach proof of the exam."},
+    "unpaid":      {"ar": "إجازة بدون أجر", "en": "Unpaid leave", "paid": "none", "article": "116", "note_ar": "ينخصم أجر كل يوم من راتبك", "note_en": "Each day is taken off your salary."},
     "emergency":   {"ar": "إجازة طارئة", "en": "Emergency leave", "paid": "none", "article": "116",
-                    "note_ar": "تُحسب بدون أجر، والإدارة تقدر تحولها لإجازة سنوية عند الموافقة"},
+                    "note_ar": "بدون أجر. الإدارة تقدر تحولها لسنوية وقت الموافقة", "note_en": "Unpaid. The manager can change it to annual leave when approving."},
 }
 # the order the employee sees first
 COMMON_LEAVES = ["annual", "sick", "emergency", "unpaid"]
 
 END_REASONS = {
-    "contract_end": {"ar": "انتهاء مدة العقد", "article": "84"},
-    "probation": {"ar": "إنهاء خلال فترة التجربة", "article": "53"},
-    "employer_termination": {"ar": "إنهاء من صاحب العمل", "article": "84"},
-    "resignation": {"ar": "استقالة العامل", "article": "85"},
-    "art81": {"ar": "ترك العامل العمل لأحد أسباب المادة 81", "article": "81"},
-    "art87": {"ar": "قوة قاهرة، أو إنهاء العاملة خلال 6 أشهر من زواجها أو 3 أشهر من الوضع", "article": "87"},
-    "art80": {"ar": "فسخ العقد لأحد أسباب المادة 80", "article": "80"},
+    "resignation": {"ar": "استقالة الموظف", "en": "Resignation", "article": "85"},
+    "contract_end": {"ar": "انتهاء مدة العقد", "en": "End of contract term", "article": "84"},
+    "employer_termination": {"ar": "إنهاء من صاحب العمل", "en": "Termination by the employer", "article": "84"},
+    "probation": {"ar": "إنهاء خلال فترة التجربة", "en": "Termination during probation", "article": "53"},
+    "art81": {"ar": "ترك العمل لأحد أسباب المادة 81", "en": "Worker left under Article 81", "article": "81"},
+    "art87": {"ar": "قوة قاهرة، أو استقالة العاملة خلال 6 أشهر من زواجها أو 3 أشهر من الوضع", "en": "Article 87 (force majeure, marriage or childbirth)", "article": "87"},
+    "art80": {"ar": "فسخ العقد لأحد أسباب المادة 80", "en": "Dismissal under Article 80", "article": "80"},
 }
 
 
@@ -77,8 +77,9 @@ def service_years(hire, until):
     return years + (until - start).days / float((nxt - start).days)
 
 
-def annual_accrued(hire, until, opening=0.0, opening_date=None):
-    """Annual leave earned day by day: 21 days a year, 30 after 5 full years (Art. 109)."""
+def annual_accrued(hire, until, opening=0.0, opening_date=None, suspended=0):
+    """Annual leave earned day by day: 21 days a year, 30 after 5 full years (Art. 109).
+    Nothing accrues while the contract is suspended by a long unpaid leave (Art. 116)."""
     hire, until = d(hire), d(until)
     start = d(opening_date) if opening_date else hire
     if until < start:
@@ -86,7 +87,9 @@ def annual_accrued(hire, until, opening=0.0, opening_date=None):
     five = add_years(hire, 5)
     days_before = max(0, (min(until, five - timedelta(days=1)) - start).days + 1) if start < five else 0
     days_after = max(0, (until - max(start, five)).days + 1)
-    return float(opening or 0) + days_before * 21 / 365.0 + days_after * 30 / 365.0
+    cut = min(suspended, days_before + days_after)
+    cut_after = min(cut, days_after)
+    return float(opening or 0) + (days_before - (cut - cut_after)) * 21 / 365.0 + (days_after - cut_after) * 30 / 365.0
 
 
 def annual_days_in_range(start, end, holidays):
@@ -110,19 +113,35 @@ def sick_tiers(sick_days):
     return out
 
 
-def eos_award(wage, hire, end, reason, unpaid_days=0):
-    """End-of-service award (Art. 84, 85, 87, 80). Unpaid leave beyond 20 days is not service (Art. 116)."""
-    hire = d(hire) + timedelta(days=max(0, int(unpaid_days) - 20))
+def suspended_days(leaves, until=None):
+    """Days that do not count as service: the part of each unpaid leave beyond 20 days (Art. 116).
+    `leaves` is a list of (start, end); leaves that touch each other are one leave."""
+    spans = []
+    for a, b in sorted((d(x), d(y)) for x, y in leaves):
+        if until:
+            b = min(b, d(until))
+        if b < a:
+            continue
+        if spans and a <= spans[-1][1] + timedelta(days=1):
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    return sum(max(0, (b - a).days + 1 - 20) for a, b in spans)
+
+
+def eos_award(wage, hire, end, reason, suspended=0):
+    """End-of-service award (Art. 84, 85, 87, 80). `suspended` days are left out of the service (Art. 116)."""
+    hire = d(hire) + timedelta(days=max(0, int(suspended)))
     years = service_years(hire, end)
     full = wage * 0.5 * min(years, 5) + wage * max(years - 5, 0)
     factor, rule = 1.0, "المادة 84: نصف أجر شهر عن كل سنة من السنوات الخمس الأولى، وأجر شهر عن كل سنة بعدها"
     if reason == "resignation":
         if years < 2:
             factor, rule = 0.0, "المادة 85: لا مكافأة للاستقالة قبل إكمال سنتين"
-        elif years < 5:
-            factor, rule = 1 / 3, "المادة 85: ثلث المكافأة لخدمة من سنتين إلى أقل من 5 سنوات"
+        elif years <= 5:
+            factor, rule = 1 / 3, "المادة 85: ثلث المكافأة لخدمة من سنتين إلى 5 سنوات"
         elif years < 10:
-            factor, rule = 2 / 3, "المادة 85: ثلثا المكافأة لخدمة من 5 إلى أقل من 10 سنوات"
+            factor, rule = 2 / 3, "المادة 85: ثلثا المكافأة لخدمة أكثر من 5 سنوات وأقل من 10"
         else:
             factor, rule = 1.0, "المادة 85: المكافأة كاملة بعد 10 سنوات"
     elif reason == "art80":
@@ -135,10 +154,12 @@ def eos_award(wage, hire, end, reason, unpaid_days=0):
             "award": round(full * factor, 2), "rule": rule}
 
 
-def gosi(emp, cycle_end, settings, factor=1.0):
-    """Monthly GOSI contributions. Base = basic + housing, capped; prorated by `factor` for partial months."""
+def gosi(emp, cycle_end, settings, factor=1.0, salary=None):
+    """Monthly GOSI contributions. Base = basic + housing, capped; prorated by `factor` for partial months.
+    `salary` is the one in force in the cycle; the employee's record may already hold a later raise."""
     g = settings["gosi"]
-    base = min(float(emp["basic"] or 0) + float(emp["housing"] or 0), float(g["base_cap"])) * factor
+    sal = salary or emp
+    base = min(float(sal["basic"] or 0) + float(sal["housing"] or 0), float(g["base_cap"])) * factor
     system = emp.get("gosi_system") or "legacy"
     if system == "none":
         return {"base": 0, "employee": 0.0, "employer": 0.0, "pension_rate": 0}

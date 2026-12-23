@@ -20,6 +20,12 @@
       }
     }
     add(el, kids);
+    // A row or card that reacts to a click also reacts to Tab, Enter and Space.
+    if (attrs && typeof attrs.onclick === "function" && !/^(a|button|input|select|textarea|label|summary|dialog)$/i.test(tag)) {
+      if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
+      if (!/^(tr|td|li)$/i.test(tag) && !el.hasAttribute("role")) el.setAttribute("role", "button");
+      el.addEventListener("keydown", (ev) => { if (ev.target === el && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); el.click(); } });
+    }
     return el;
   }
   function add(el, kids) {
@@ -45,7 +51,13 @@
     finger: ["M12 11.5v2.5c0 2.5-.8 4.6-2.2 6.5", "M8.6 8.8A4.5 4.5 0 0 1 16.5 11.5v2.2", "M5.5 13.5v-2a6.5 6.5 0 0 1 11.6-4", "M16.3 16.5c-.3 1.6-.8 3-1.6 4.3", "M19 15.5c0-.9 0-2 .1-3", "M8.3 13.7c0 2-.6 3.6-1.7 5"],
     gear: ["M4 7h9", "M17 7h3", "M4 17h3", "M11 17h9", "M15 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4z", "M9 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"],
     more: ["M6 12h.01", "M12 12h.01", "M18 12h.01"],
-    chev: ["M9 5.5 15.5 12 9 18.5"],
+    chev: ["M9 5.5 15.5 12 9 18.5"], down: ["M6.5 9.5 12 15l5.5-5.5"],
+    sheet: ["M5 3.5h14a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5z", "M3.5 9h17", "M3.5 14.7h17", "M9.5 9v11.5"],
+    again: ["M19.5 12a7.5 7.5 0 1 1-2.3-5.4", "M19.8 3.5v4h-4"], bank: ["M4 9.5 12 4l8 5.5", "M5.5 10v7", "M10 10v7", "M14 10v7", "M18.5 10v7", "M3.5 20h17"],
+    search: ["M10.8 17.6a6.8 6.8 0 1 0 0-13.6 6.8 6.8 0 0 0 0 13.6z", "M15.8 15.8 20.5 20.5"],
+    right: ["M9 5.5 15.5 12 9 18.5"],
+    eye: ["M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z", "M12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6z"],
+    phone: ["M6.6 3.5h2.7l1.5 4-2 1.6a12 12 0 0 0 6.1 6.1l1.6-2 4 1.5v2.7a2 2 0 0 1-2.2 2A16.4 16.4 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2z"],
     plus: ["M12 5v14", "M5 12h14"],
     swap: ["M4 8h14l-3.5-3.5", "M20 16H6l3.5 3.5"],
     sun: ["M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M12 2.5v2", "M12 19.5v2", "M4.6 4.6 6 6", "M18 18l1.4 1.4", "M2.5 12h2", "M19.5 12h2", "M4.6 19.4 6 18", "M18 6l1.4-1.4"],
@@ -57,7 +69,6 @@
     bell: ["M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z", "M10 20.5a2 2 0 0 0 4 0"],
     check: ["M5 12.5 10 17.5 19 7"],
     pin: ["M12 21.5s-6.8-5.9-6.8-11.6a6.8 6.8 0 0 1 13.6 0c0 5.7-6.8 11.6-6.8 11.6z", "M12 12.4a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"],
-    phone: ["M8 2.5h8A1.5 1.5 0 0 1 17.5 4v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5z", "M11 18.5h2"],
     alert: ["M12 3.5 21.5 20h-19z", "M12 10v4.5", "M12 17.5h.01"],
     cup: ["M5.5 10h10v4.2a4.3 4.3 0 0 1-4.3 4.3H9.8a4.3 4.3 0 0 1-4.3-4.3z", "M15.5 11h1.2a2.1 2.1 0 0 1 0 4.2h-1.4", "M8.8 4.5c-.9 1.1.9 1.8 0 3", "M12 4c-.9 1.1.9 1.8 0 3"],
   };
@@ -81,6 +92,23 @@
   // The app icon: the orange symbol on charcoal.
   const appIcon = (extra) => h("div", Object.assign({ class: "appicon" }, extra || {}), mark("appicon-mark"));
 
+  // Salwa Palace: the line drawing, and over its own openings (measured on the drawing) one lit window per person on duty.
+  // [x, y, width, height, "t" = triangle]; the order spreads the light over the whole palace.
+  const WINDOWS = [[1103, 105, 36, 36], [874, 481, 36, 37], [1397, 70, 34, 27, "t"], [674, 467, 36, 36], [1037, 217, 34, 27, "t"], [1631, 255, 35, 32], [482, 506, 35, 25, "t"],
+    [1270, 462, 35, 26, "t"], [101, 561, 35, 36], [1398, 108, 34, 26, "t"], [1062, 248, 35, 26, "t"], [1014, 247, 33, 27, "t"], [1246, 492, 35, 26, "t"], [1293, 492, 35, 26, "t"],
+    [458, 534, 34, 27, "t"], [506, 534, 33, 27, "t"], [1397, 143, 34, 27, "t"]];
+  function palace(lit, cls) {
+    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 1800 682");
+    WINDOWS.slice(0, lit || 0).forEach(([x, y, w, hh, tri], i) => {
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", tri ? `M${x + w / 2} ${y}L${x + w} ${y + hh}H${x}Z` : `M${x} ${y}h${w}v${hh}h${-w}Z`);
+      p.setAttribute("class", "lit"); p.style.setProperty("--i", i); svg.appendChild(p);
+    });
+    return h("div", { class: "palace" + (cls ? " " + cls : ""), "aria-hidden": "true" }, h("div", { class: "salwa" }), svg);
+  }
+  const avatar = (name, on) => h("span", { class: "av" + (on ? " on" : ""), "aria-hidden": "true", text: String(name || "").trim().slice(0, 1) });
+
   function icon(name, cls) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
@@ -98,7 +126,7 @@
 
   async function api(method, path, body) {
     const opt = { method, headers: { "X-Requested-With": "malfa" }, credentials: "same-origin" };
-    if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+    if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); opt.keepalive = opt.body.length < 60000; }   // a decision still goes out if the page is closed
     let res;
     try { res = await fetch(path, opt); } catch (e) { throw new ApiError(0, MalfaUI.netError || "تعذر الاتصال بالخادم"); }
     let data = {};
@@ -106,52 +134,117 @@
     if (ct.includes("json")) data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new ApiError(res.status, data.error || `خطأ ${res.status}`);
-      if (MalfaUI.onAuthError && (res.status === 401 || res.status === 403)) MalfaUI.onAuthError(err);
+      if (MalfaUI.onAuthError && !path.endsWith("/login") && (res.status === 401 || res.status === 403)) MalfaUI.onAuthError(err);   // a wrong password is told by the form itself
       throw err;
     }
     return data;
   }
 
-  function toast(msg, err) {
+  const W = (k, ar) => (MalfaUI.words && MalfaUI.words[k]) || ar;   // the employee site sets MalfaUI.words for English
+  // opts.undo: a function that takes the action back; opts.link: { label, href }; opts.ms: time on screen
+  function toast(msg, err, opts) {
+    opts = opts || {};
     const host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
     let box = host.querySelector(":scope > .toasts");
     if (!box) { box = h("div", { id: host === document.body ? "toasts" : null, class: "toasts", "aria-live": "polite" }); host.appendChild(box); }
-    const t = h("div", { class: "toast" + (err ? " err" : ""), role: err ? "alert" : "status", text: err && MalfaUI.errText ? MalfaUI.errText(msg) : msg });
+    if (host === document.body) box.replaceChildren();      // one message at a time: the last thing that happened
+    const t = h("div", { class: "toast" + (err ? " err" : ""), role: err ? "alert" : "status" }, h("span", { text: err && MalfaUI.errText ? MalfaUI.errText(msg) : msg }));
+    let timer = null;
+    const go = () => { clearTimeout(timer); t.remove(); };
+    if (opts.link) t.appendChild(h("a", { class: "toast-act", href: opts.link.href, target: "_blank", rel: "noopener", text: opts.link.label }));
+    if (opts.undo) t.appendChild(h("button", { type: "button", class: "toast-act", text: W("undo", "تراجع"), onclick: async () => { go(); await opts.undo(); } }));
     box.appendChild(t);
-    setTimeout(() => t.remove(), err ? 6000 : 3200);
+    const arm = () => { timer = setTimeout(go, opts.ms || (err ? 6000 : opts.undo || opts.link ? 7000 : 3200)); };
+    t.addEventListener("pointerenter", () => clearTimeout(timer));
+    t.addEventListener("pointerleave", arm);
+    arm();
+    return { close: go };
+  }
+  // A sheet that closes hands its messages to the page.
+  function keepToasts(dlg) {
+    const box = dlg.querySelector(":scope > .toasts");
+    if (!box || !box.children.length) return;
+    const page = document.getElementById("toasts");
+    if (page) page.replaceWith(box);
+    box.id = "toasts"; document.body.appendChild(box);
   }
 
-  // iOS sheet: Cancel on the leading side, the main action on the trailing side, other actions as rows at the bottom
+  // "المزيد": everything that is not the next step of the page lives behind one quiet button.
+  function menu(items, opts) {
+    opts = opts || {};
+    items = items.filter(Boolean);
+    if (!items.length) return null;
+    const list = h("div", { class: "menu-list hidden", role: "menu" });
+    const btn = h("button", { type: "button", class: "btn plain menu-btn", "aria-haspopup": "menu", "aria-expanded": "false" }, h("span", { text: opts.label || W("more", "المزيد") }), icon("more"));
+    const wrap = h("div", { class: "menu" }, btn, list);
+    const away = (ev) => { if (!wrap.contains(ev.target)) set(false); };
+    const set = (on) => {
+      list.classList.toggle("hidden", !on); btn.setAttribute("aria-expanded", String(on));
+      document[on ? "addEventListener" : "removeEventListener"]("pointerdown", away, true);
+      if (on) { list.classList.remove("flip"); if (list.getBoundingClientRect().left < 8) list.classList.add("flip"); const f = list.querySelector("a,button"); if (f) f.focus({ preventScroll: true }); }
+    };
+    for (const it of items) {
+      const close = () => set(false);
+      list.appendChild(it.href ? h("a", { role: "menuitem", href: it.href, target: it.blank ? "_blank" : null, class: it.danger ? "danger" : null, text: it.label, onclick: close })
+        : h("button", { type: "button", role: "menuitem", class: it.danger ? "danger" : null, text: it.label, onclick: () => { close(); it.run(); } }));
+    }
+    btn.addEventListener("click", () => set(list.classList.contains("hidden")));
+    wrap.addEventListener("keydown", (ev) => {
+      const all = [...list.querySelectorAll("a,button")], i = all.indexOf(document.activeElement);
+      if (ev.key === "Escape") { set(false); btn.focus(); ev.stopPropagation(); }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); all[(i + (ev.key === "ArrowDown" ? 1 : -1) + all.length) % all.length].focus(); }
+    });
+    return wrap;
+  }
+
+  // A sheet: one person or one decision. Close at the top; the result and the one main action at the bottom, on every screen size.
+  // opts.foot: what the action will do (a node, kept live by the caller); opts.nav: { prev, next } to walk a list without closing.
+  let sheetNo = 0;
   function modal(title, body, actions, opts) {
     opts = opts || {};
     actions = (actions || []).filter(Boolean);
-    const dlg = h("dialog", { class: opts.wide ? "wide" : "", tabindex: "-1" });
-    let closed = false;
-    const close = () => { if (closed) return; closed = true; dlg.close(); dlg.remove(); };
+    const back = document.activeElement, id = `sheet-${++sheetNo}`;
+    const dlg = h("dialog", { class: (opts.wide ? "wide " : "") + (opts.cls || ""), tabindex: "-1", "aria-labelledby": id });
+    let closed = false, dirty = false;
+    const close = () => { if (closed) return; closed = true; keepToasts(dlg); dlg.close(); dlg.remove(); if (back && back.isConnected) back.focus({ preventScroll: true }); };
+    // Leaving with changes asks once; leaving without changes never asks.
+    const leave = async () => {
+      if (dirty && !await alertBox(W("leave_q", "تطلع بدون حفظ؟"), W("leave_text", "التعديلات اللي سويتها ما انحفظت."), W("leave_yes", "اطلع بدون حفظ"), { danger: true, cancel: W("leave_no", "كمّل التعديل") })) return false;
+      close(); return true;
+    };
     const primary = actions.find((a) => (a.kind || "").includes("primary"));
     const cancel = actions.find((a) => !a.run && a !== primary);
     const rest = actions.filter((a) => a !== primary && a !== cancel);
     const errBox = h("div", { class: "sheet-err hidden", role: "alert" });
     const runner = (a, b) => async () => {
       if (!a.run) return close();
+      if (b.disabled) return;
       b.disabled = true;
       errBox.classList.add("hidden");
       try { const r = await a.run(); if (r !== false) close(); }
-      catch (e) { errBox.textContent = (MalfaUI.errText || ((m) => m))(e.message); errBox.classList.remove("hidden"); errBox.scrollIntoView({ block: "nearest" }); }
+      catch (e) { errBox.textContent = (MalfaUI.errText || ((m) => m))(e.message); errBox.classList.remove("hidden"); }
       finally { b.disabled = false; }
     };
-    const lead = h("button", { class: "tbtn lead", type: "button", text: cancel ? cancel.label : (opts.closeLabel || MalfaUI.closeLabel || "إغلاق") });
-    lead.addEventListener("click", close);
-    const trail = primary ? h("button", { class: "tbtn trail bold", type: "button", text: primary.label }) : h("span", { class: "trail" });
-    if (primary) trail.addEventListener("click", runner(primary, trail));
-    const bodyBox = h("div", { class: "dlg-body" }, errBox, body);
-    dlg.append(h("div", { class: "grabber" }), h("div", { class: "dlg-head" }, lead, h("h2", { text: title }), trail), bodyBox);
-    if (primary) {
-      const cta = h("button", { class: "btn primary block", type: "button", text: primary.label });
-      cta.addEventListener("click", runner(primary, cta));
+    const lead = h("button", { class: "tbtn lead", type: "button", text: cancel ? cancel.label : (primary && primary.run ? MalfaUI.cancelLabel || "إلغاء" : opts.closeLabel || MalfaUI.closeLabel || "إغلاق") });
+    lead.addEventListener("click", leave);
+    const step = (to, label, cls) => h("button", { type: "button", class: "nav-btn", "aria-label": label, title: label, disabled: !to, onclick: async () => { if (await leave()) to(); } }, icon("chev", cls));
+    const nav = opts.nav ? h("span", { class: "trail sheet-nav" }, step(opts.nav.prev, W("prev", "السابق"), "ico back"), step(opts.nav.next, W("next", "التالي"), "ico fwd")) : h("span", { class: "trail" });
+    const bodyBox = h("div", { class: "dlg-body" }, body);
+    dlg.append(h("div", { class: "grabber" }), h("div", { class: "dlg-head" }, lead, h("h2", { id, text: title }), nav), bodyBox);
+    let go = null;
+    if (primary || opts.foot) {
+      const bar = h("div", { class: "dlg-cta" }, opts.foot ? h("div", { class: "dlg-result" }, opts.foot) : null);
+      if (primary) {
+        const cta = h("button", { class: "btn primary", type: "button", text: primary.label });
+        go = runner(primary, cta);
+        cta.addEventListener("click", go);
+        bar.appendChild(cta);
+      }
+      dlg.appendChild(errBox);
       dlg.classList.add("has-cta");
-      dlg.appendChild(h("div", { class: "dlg-cta" }, cta));
+      dlg.appendChild(bar);
     }
+    if (!errBox.parentNode) bodyBox.prepend(errBox);      // a sheet with no main action
     if (rest.length) {
       const foot = h("div", { class: "dlg-foot" });
       for (const a of rest) {
@@ -161,12 +254,23 @@
       }
       bodyBox.appendChild(foot);
     }
-    dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
-    dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+    if (primary && primary.run && opts.guard !== false) ["input", "change"].forEach((ev) => bodyBox.addEventListener(ev, () => { dirty = true; }));
+    // Enter saves from any one-line field; Ctrl or Cmd + Enter from anywhere; left and right walk the list when no field is open.
+    dlg.addEventListener("keydown", (ev) => {
+      const el = ev.target, typing = el.matches && el.matches("input, select, textarea");
+      if (ev.key === "Enter" && go && !ev.isComposing && ((ev.ctrlKey || ev.metaKey) || (el.matches("input:not([type=checkbox]):not([type=file])") && !el.closest("[data-enter]")))) { ev.preventDefault(); go(); }
+      if (opts.nav && !typing && ev.key === "ArrowLeft" && opts.nav.next) { ev.preventDefault(); nav.lastChild.click(); }
+      if (opts.nav && !typing && ev.key === "ArrowRight" && opts.nav.prev) { ev.preventDefault(); nav.firstChild.click(); }
+    });
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); leave(); });
+    // a press that starts inside the sheet and ends outside it (selecting text in a field) is not a click outside
+    let downOutside = false;
+    dlg.addEventListener("pointerdown", (e) => { downOutside = e.target === dlg; });
+    dlg.addEventListener("click", (e) => { if (e.target === dlg && downOutside) leave(); });
     document.body.appendChild(dlg);
     dlg.showModal();
     dlg.focus({ preventScroll: true });   // the sheet itself, not its first button: no stray focus ring, no keyboard popping up
-    return { dlg, close };
+    return { dlg, close, leave, touch: () => { dirty = true; } };
   }
 
   // Phones: the keyboard covers the page instead of shrinking it (iPhone), so measure what is really visible
@@ -195,28 +299,29 @@
   function alertBox(title, text, okLabel, opts) {
     opts = opts || {};
     return new Promise((resolve) => {
-      const dlg = h("dialog", { class: "alert" });
-      const inp = opts.input ? h("input", { type: "text", value: opts.value || "", placeholder: opts.placeholder || "" }) : null;
+      const id = `sheet-${++sheetNo}`;
+      const dlg = h("dialog", { class: "alert", role: "alertdialog", "aria-labelledby": id });
+      const inp = opts.input ? h("input", { type: "text", value: opts.value || "", placeholder: opts.placeholder || "", "aria-label": text || title }) : null;
       let done = false;
       const finish = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
       const ok = h("button", { type: "button", class: opts.danger ? "danger bold" : "bold", text: okLabel });
       ok.addEventListener("click", () => {
-        if (inp && opts.required && !inp.value.trim()) { inp.focus(); return; }
+        if (inp && opts.required && !inp.value.trim()) { inp.setAttribute("aria-invalid", "true"); inp.focus(); return; }
         finish(inp ? inp.value.trim() : true);
       });
-      const no = h("button", { type: "button", text: MalfaUI.cancelLabel || "إلغاء" });
+      const no = h("button", { type: "button", text: opts.cancel || MalfaUI.cancelLabel || "إلغاء" });
       no.addEventListener("click", () => finish(inp ? null : false));
-      dlg.append(h("div", { class: "a-body" }, h("h2", { text: title }), text ? h("p", { text }) : null, inp),
-        h("div", { class: "a-btns" }, no, ok));
+      dlg.append(h("div", { class: "a-body" }, h("h2", { id, text: title }), text ? h("p", { text }) : null, inp),
+        h("div", { class: "a-btns" + (opts.ok ? " one" : "") }, opts.ok ? null : no, ok));       // opts.ok: something to know, not to choose
       dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(inp ? null : false); });
       document.body.appendChild(dlg);
       dlg.showModal();
       if (inp) setTimeout(() => inp.focus(), 40);
     });
   }
-  function confirmBox(title, text, label, danger) { return alertBox(title, text, label, { danger }); }
-  function promptBox(title, label, value, required) {
-    return alertBox(title, label, MalfaUI.okLabel || "تم", { input: true, value, required });
+  function confirmBox(title, text, label, danger, cancel) { return alertBox(title, text, label, { danger, cancel }); }
+  function promptBox(title, label, value, required, okLabel) {
+    return alertBox(title, label, okLabel || MalfaUI.okLabel || "تم", { input: true, value, required });
   }
 
   const TEXTY = ["text", "tel", "email", "password", "search"];
@@ -240,6 +345,24 @@
   }
 
   // print one document only (settlement, certificate, payslip)
+  // Papers on the café's letterhead. The dashboard and the employee site print the same ones, in Arabic and English side by side.
+  const longDate = (iso, loc) => parseD(iso).toLocaleDateString(loc, { day: "numeric", month: "long", year: "numeric" });
+  const dateAr = (iso) => longDate(iso, "ar-SA-u-ca-gregory-nu-latn"), dateEn = (iso) => longDate(iso, "en-GB");
+  function docHead(ar, en, company) {
+    return h("div", null, wordmark("doc-mark", "ملفى"), h("div", { class: "bi doc-title" }, h("div", null, h("h1", { text: ar }), h("div", { text: company.ar })), h("div", null, h("h1", { text: en }), h("div", { text: company.en }))));
+  }
+  const docSign = (...labels) => h("div", { class: "sign" }, labels.map((x) => h("div", { text: x })));
+  function salaryDoc(c) {
+    const id = c.id_number, sar = (v) => money(v), row = (k, v) => (v ? h("tr", null, h("td", { text: k }), h("td", { text: sar(v) })) : null);
+    return h("div", { class: "doc-print" }, docHead("تعريف بالراتب", "Salary Certificate", { ar: c.company_ar, en: c.company_en }),
+      h("div", { class: "bi" },
+        h("div", null, h("p", { text: `تشهد ${c.company_ar} بأن ${c.name_ar}${c.nationality ? `، ${c.nationality} الجنسية` : ""}${id ? `، رقم الهوية أو الإقامة ${id}` : ""}، ${c.still_employed ? "يعمل" : "كان يعمل"} لديها${c.job_title ? ` بوظيفة ${c.job_title}` : ""} منذ ${dateAr(c.hire_date)}، ويتقاضى راتبًا شهريًا إجماليًا قدره ${sar(c.gross)} ريال سعودي.` }),
+          h("p", { text: "أُعطي هذا التعريف بناءً على طلبه دون أدنى مسؤولية على المنشأة." })),
+        h("div", null, h("p", { text: `${c.company_en} certifies that ${c.name_en || c.name_ar}${id ? `, ID ${id}` : ""}, ${c.still_employed ? "has been" : "was"} employed${c.job_title_en ? ` as ${c.job_title_en}` : ""} since ${dateEn(c.hire_date)}, with a total monthly salary of SAR ${sar(c.gross)}.` }),
+          h("p", { text: "Issued at the employee's request without any liability on the company." }))),
+      h("table", { class: "money" }, h("tbody", null, row("الراتب الأساسي / Basic", c.basic), row("بدل السكن / Housing", c.housing), row("بدل النقل / Transport", c.transport), row("بدلات أخرى / Other", c.other_allowance), row("الإجمالي / Total", c.gross))),
+      h("p", { class: "doc-date" }, `التاريخ ${dateAr(c.date)}`, h("span", { dir: "ltr", text: `Date ${dateEn(c.date)}` })), docSign("", "صاحب العمل والختم / Authorized signature"));
+  }
   function printNode(node) {
     const area = h("div", { class: "print-area" }, node);
     document.body.appendChild(area);
@@ -253,7 +376,7 @@
   // mark a table so it turns into cards on phones; each cell carries its column name
   function cardify(table) {
     const heads = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
-    table.querySelectorAll("tbody tr").forEach((tr) => {
+    table.querySelectorAll("tbody tr, tfoot tr").forEach((tr) => {
       [...tr.children].forEach((td, i) => { if (!td.hasAttribute("data-label")) td.setAttribute("data-label", heads[i] || ""); });
     });
     const wrap = table.closest(".table-wrap");
@@ -349,6 +472,6 @@
   function isoToday() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
   function addDays(iso, k) { const d = parseD(iso); d.setDate(d.getDate() + k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 
-  window.MalfaUI = { mark, wordmark, appIcon, h, add, clear, api, ApiError, toast, modal, alertBox, confirmBox, promptBox, icon, tile, chev, filePicker, waLink, printNode, cardify, field, input, select, formData, fileToB64,
+  window.MalfaUI = { mark, wordmark, appIcon, palace, avatar, h, add, clear, api, ApiError, toast, menu, modal, alertBox, confirmBox, promptBox, icon, tile, chev, filePicker, waLink, printNode, docHead, docSign, dateAr, dateEn, salaryDoc, cardify, field, input, select, formData, fileToB64,
     money, n, date, dayName, dayShort, time, hm, parseD, isoToday, addDays, onAuthError: null };
 })();

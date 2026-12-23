@@ -10,7 +10,7 @@ from . import adms, attendance, db, importers, labor, payroll, security
 from .web import HTTPError, Response, choice, hhmm, iso, num, obj, route, s
 
 EMP_FIELDS_TEXT = ["emp_no", "device_pin", "name_ar", "name_en", "nationality", "id_number", "phone", "email",
-                   "job_title", "department", "iban", "bank", "notes", "end_reason"]
+                   "job_title", "job_title_en", "department", "iban", "bank", "notes", "end_reason"]
 ALLOWED_UPLOADS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
 MAX_UPLOAD = 6 * 1024 * 1024
 
@@ -31,14 +31,40 @@ SENSITIVE = ("basic", "housing", "transport", "other_allowance", "iban", "bank",
              "leave_opening", "notes", "is_muslim")
 
 
+SALARY_KEYS = payroll.SALARY_PARTS
+
+
 def owner_only(req):
     if req.user.get("role") != "owner":
         raise HTTPError(403, "هذا الإجراء للمالك فقط")
 
 
 def health_expired(eid):
-    return bool(db.q1("SELECT 1 FROM documents WHERE employee_id=? AND doc_type='health_card' AND expiry_date IS NOT NULL "
-                      "AND expiry_date <> '' AND expiry_date < ?", (eid, db.today().isoformat())))
+    """The newest health card decides; an old one that was renewed no longer counts."""
+    last = db.q1("SELECT MAX(expiry_date) d FROM documents WHERE employee_id=? AND doc_type='health_card' AND expiry_date <> ''", (eid,))["d"]
+    return bool(last and last < db.today().isoformat())
+
+
+NEEDED_DOCS = {"health_card": "الشهادة الصحية", "iqama": "الإقامة", "medical_insurance": "التأمين الطبي"}
+
+
+def missing_docs(e, have):
+    """Documents an employee must have and does not. Residency and insurance are for non-Saudis."""
+    return [ar for k, ar in NEEDED_DOCS.items() if k not in have and (k == "health_card" or not e["is_saudi"])]
+
+
+def latest_documents(where="", params=()):
+    """Documents with `old`: a newer one of the same type exists for the same employee."""
+    rows = db.q("SELECT d.*, e.name_ar, e.emp_no, e.status emp_status, e.is_saudi FROM documents d JOIN employees e ON e.id=d.employee_id "
+                + where + " ORDER BY CASE WHEN d.expiry_date IS NULL OR d.expiry_date='' THEN 1 ELSE 0 END, d.expiry_date", params)
+    newest = {}
+    for r in rows:
+        k = (r["employee_id"], r["doc_type"])
+        if r["doc_type"] != "other" and (r["expiry_date"] or "", r["id"]) > newest.get(k, ("", 0)):
+            newest[k] = (r["expiry_date"] or "", r["id"])
+    for r in rows:
+        r["old"] = r["doc_type"] != "other" and newest[(r["employee_id"], r["doc_type"])][1] != r["id"]
+    return rows
 
 
 def is_supervisor(req):
@@ -55,8 +81,13 @@ def emp_out(e, req=None):
         e["has_pin"] = bool(db.q1("SELECT pin_hash FROM employees WHERE id=?", (e["id"],))["pin_hash"])
         return e
     e["default_week"] = attendance.week_of(e)
+    e["next_week"] = attendance.next_week(e)
     e["has_pin"] = bool(db.q1("SELECT pin_hash FROM employees WHERE id=?", (e["id"],))["pin_hash"])
-    e["gross"] = round(sum(float(e[k] or 0) for k in ("basic", "housing", "transport", "other_allowance")), 2)
+    # The salary in force today; a raise dated later is shown on its own line until its day comes.
+    e.update(payroll.salary_for(e, db.today()))
+    e["gross"] = round(sum(e[k] for k in SALARY_KEYS), 2)
+    nxt = db.q1("SELECT * FROM salary_history WHERE employee_id=? AND effective_date > ? ORDER BY effective_date, id DESC LIMIT 1", (e["id"], db.today().isoformat()))
+    e["next_salary"] = {"date": nxt["effective_date"], "gross": round(sum(float(nxt[k] or 0) for k in SALARY_KEYS), 2)} if nxt else None
     return e
 
 
@@ -238,40 +269,59 @@ def business_today():
     return (db.now() - timedelta(hours=int(st["day_boundary_hour"]))).date()
 
 
+def count_ar(n, one, two, few, many=None):
+    """Arabic number agreement: موظف واحد، موظفين، 3 موظفين، 11 موظف."""
+    return f"{one} واحد" + ("ة" if one.endswith("ة") else "") if n == 1 else two if n == 2 else f"{n} {few if 3 <= n % 100 <= 10 else (many or one)}"
+
+
 def alerts():
     st = db.get_settings()
     t = db.today()
     out = []
     lim = (t + timedelta(days=int(st["doc_alert_days"]))).isoformat()
-    for d_ in db.q("SELECT d.*, e.name_ar FROM documents d JOIN employees e ON e.id=d.employee_id "
-                   "WHERE e.status='active' AND d.expiry_date IS NOT NULL AND d.expiry_date <> '' AND d.expiry_date <= ? "
-                   "ORDER BY d.expiry_date", (lim,)):
+    docs = latest_documents("WHERE e.status='active'")
+    for d_ in docs:
+        if d_["old"] or not d_["expiry_date"] or d_["expiry_date"] > lim:
+            continue
         days = (labor.d(d_["expiry_date"]) - t).days
-        out.append({"kind": "document", "level": "danger" if days < 0 else ("warn" if days <= 30 else "info"),
-                    "employee_id": d_["employee_id"], "date": d_["expiry_date"], "days": days,
-                    "text": f"{DOC_TYPES.get(d_['doc_type'], d_['doc_type'])} — {d_['name_ar']}"})
+        out.append({"kind": "document", "level": "danger" if days < 0 else ("warn" if days <= 30 else "info"), "id": d_["id"],
+                    "employee_id": d_["employee_id"], "name": d_["name_ar"], "doc_type": d_["doc_type"], "date": d_["expiry_date"], "days": days,
+                    "text": f"{DOC_TYPES.get(d_['doc_type'], d_['doc_type'])}، {d_['name_ar']}"})
+    have = {}
+    for d_ in docs:
+        have.setdefault(d_["employee_id"], set()).add(d_["doc_type"])
+    lacking = [e for e in db.q("SELECT id, name_ar, is_saudi FROM employees WHERE status='active' ORDER BY emp_no") if missing_docs(e, have.get(e["id"], ()))]
+    if lacking:
+        out.append({"kind": "missing_docs", "level": "warn", "days": 999, "count": len(lacking),
+                    "text": (f"{lacking[0]['name_ar']} ناقصه: " + "، ".join(missing_docs(lacking[0], have.get(lacking[0]["id"], ())))) if len(lacking) == 1
+                    else f"وثائق ناقصة عند {count_ar(len(lacking), 'موظف', 'موظفين', 'موظفين')}"})
+    for x in db.q("SELECT s.*, e.name_ar FROM settlements s JOIN employees e ON e.id=s.employee_id WHERE s.paid_at IS NULL"):
+        pay_by = json.loads(x["data"])["pay_by"]
+        days = (labor.d(pay_by) - t).days
+        out.append({"kind": "settlement", "level": "danger" if days <= 3 else "warn", "employee_id": x["employee_id"], "name": x["name_ar"], "date": pay_by, "days": days,
+                    "text": f"مخالصة {x['name_ar']}، {x['total']:,.2f} ر.س"})
     clim = (t + timedelta(days=int(st["contract_alert_days"]))).isoformat()
     for e in db.q("SELECT * FROM employees WHERE status='active' AND contract_type='fixed' AND contract_end IS NOT NULL "
                   "AND contract_end <> '' AND contract_end <= ?", (clim,)):
         days = (labor.d(e["contract_end"]) - t).days
-        out.append({"kind": "contract", "level": "danger" if days < 0 else "warn", "employee_id": e["id"],
+        out.append({"kind": "contract", "level": "danger" if days < 0 else "warn", "employee_id": e["id"], "name": e["name_ar"],
                     "date": e["contract_end"], "days": days, "text": f"نهاية عقد {e['name_ar']}"})
     for e in db.q("SELECT * FROM employees WHERE status='active'"):
         pend = labor.d(e["hire_date"]) + timedelta(days=int(e["probation_days"] or 0))
         days = (pend - t).days
         if 0 <= days <= 14:
-            out.append({"kind": "probation", "level": "info", "employee_id": e["id"], "date": pend.isoformat(),
-                        "days": days, "text": f"نهاية فترة التجربة — {e['name_ar']}"})
+            out.append({"kind": "probation", "level": "info", "employee_id": e["id"], "name": e["name_ar"], "date": pend.isoformat(),
+                        "days": days, "text": f"نهاية تجربة {e['name_ar']}"})
     for dv in db.q("SELECT * FROM devices WHERE status='pending'"):
         out.append({"kind": "device", "level": "warn", "text": f"جهاز بصمة جديد ينتظر الاعتماد ({dv['sn']})", "days": 0})
     for dv in db.q("SELECT * FROM devices WHERE new_ip IS NOT NULL AND new_ip <> ''"):
         n = db.q1("SELECT COUNT(*) n FROM punches WHERE sn=? AND review=1", (dv["sn"],))["n"]
         out.append({"kind": "device", "level": "danger", "days": 0,
-                    "text": f"{dv['name']} أرسل {n} بصمة من عنوان إنترنت جديد. راجعها واعتمدها من صفحة جهاز البصمة"})
+                    "text": f"{dv['name']} أرسل {count_ar(n, 'بصمة', 'بصمتين', 'بصمات')} من عنوان إنترنت جديد. راجعها واعتمدها من صفحة جهاز البصمة"})
     unknown = unmapped_pins(30)
     if unknown:
         out.append({"kind": "pins", "level": "warn", "days": 0,
-                    "text": f"{len(unknown)} رقم بصمة غير مربوط بموظف: " + "، ".join(u["pin"] for u in unknown[:6])})
+                    "text": ("رقم بصمة" if len(unknown) == 1 else count_ar(len(unknown), "رقم بصمة", "رقمين بصمة", "أرقام بصمة")) + " بدون موظف: " + "، ".join(u["pin"] for u in unknown[:6])})
     out.sort(key=lambda a: ({"danger": 0, "warn": 1, "info": 2}[a["level"]], a.get("days", 0)))
     return out
 
@@ -307,25 +357,30 @@ def dashboard(req):
     bday = business_today()
     emps = db.q("SELECT * FROM employees WHERE status='active' ORDER BY emp_no")
     att = attendance.compute(emps, bday, bday)
-    board, counts = [], {"present": 0, "late": 0, "absent": 0, "not_in_yet": 0, "off": 0, "leave": 0, "off_worked": 0}
+    board, counts = [], {"present": 0, "left": 0, "late": 0, "absent": 0, "not_in_yet": 0, "upcoming": 0, "off": 0, "leave": 0, "off_worked": 0}
     for e in emps:
         r = att[e["id"]][0]
         st = r["status"]
-        if st in ("present", "in_progress"):
+        # "Here" means in the café now: whoever punched out has left.
+        here = bool(r["punches"]) and not r["out"] and "missing_punch" not in r["flags"]
+        r["here"] = here
+        if here:
             counts["present"] += 1
+        elif r["out"]:
+            counts["left"] += 1
         if r["late"]:
             counts["late"] += 1
         if st == "absent":
             counts["absent"] += 1
         if st in ("not_in_yet", "upcoming"):
-            counts["not_in_yet"] += 1
+            counts[st] += 1
         if st in ("off", "holiday"):
             counts["off"] += 1
         if st == "leave":
             counts["leave"] += 1
         if st in ("off_worked", "holiday_worked"):
             counts["off_worked"] += 1
-        board.append({"employee_id": e["id"], "name": e["name_ar"], "job_title": e["job_title"], "phone": e.get("phone"),
+        board.append({"employee_id": e["id"], "name": e["name_ar"], "job_title": e["job_title"], "phone": e.get("phone"), "lang": e["lang"],
                       "health_expired": health_expired(e["id"]), **r})
     cstart, cend = payroll.cycle_for(bday)
     pend = {
@@ -343,7 +398,7 @@ def dashboard(req):
                 "SELECT id FROM payroll_runs WHERE status='draft' AND return_note IS NOT NULL")]
     st = db.get_settings()
     return {"date": bday.isoformat(), "now": db.now_s(), "board": board, "counts": counts, "pending": pend,
-            "alerts": alerts()[:12], "cycle": {"start": cstart.isoformat(), "end": cend.isoformat(),
+            "alerts": [a for a in alerts() if not is_supervisor(req) or a["kind"] in ("pins", "device")][:12], "cycle": {"start": cstart.isoformat(), "end": cend.isoformat(),
                                                 "pay_date": payroll.pay_date_for(cend, st),
                                                 "days_left": (cend - bday).days},
             "employees": len(emps), "shifts": [shift_out(x) for x in attendance.load_shifts(False).values()]}
@@ -428,14 +483,15 @@ def read_employee(b, existing=None):
     merged = dict(existing or {}, **data)
     if existing is None and not data.get("attendance_exempt") and not json.loads(data.get("default_week") or "{}"):
         raise HTTPError(400, "حدد أيام دوام الموظف في الجدول الأسبوعي (يوم واحد على الأقل)")
+    if existing is None and data.get("contract_type") == "fixed" and not data.get("contract_end"):
+        raise HTTPError(400, "حدد تاريخ نهاية العقد المحدد المدة")
+    if existing is None and not data.get("attendance_exempt") and not sum(data[k] for k in SALARY_KEYS):
+        raise HTTPError(400, "اكتب راتب الموظف")
     if merged.get("status") == "inactive" and not merged.get("end_date"):
         raise HTTPError(400, "حدد تاريخ آخر يوم عمل قبل إنهاء الخدمة")
     if not merged.get("is_saudi") and merged.get("contract_type") == "indefinite":
         raise HTTPError(400, "عقد غير السعودي يكون محدد المدة (المادة 37)")
     return data
-
-
-SALARY_KEYS = ("basic", "housing", "transport", "other_allowance")
 
 
 def record_salary(eid, data, effective, who):
@@ -448,6 +504,11 @@ def _unique_check(data, eid=None):
         raise HTTPError(400, "رقم الموظف مستخدم لموظف آخر")
     if data.get("device_pin") and db.q1("SELECT id FROM employees WHERE device_pin=? AND id<>?", (data["device_pin"], eid or 0)):
         raise HTTPError(400, "رقم البصمة مربوط بموظف آخر")
+    tail = re.sub(r"\D", "", data.get("phone") or "")[-9:]
+    if len(tail) == 9:      # the mobile number is also a sign-in name
+        for r in db.q("SELECT id, name_ar, phone FROM employees WHERE status='active' AND phone IS NOT NULL AND id<>?", (eid or 0,)):
+            if re.sub(r"\D", "", r["phone"])[-9:] == tail:
+                raise HTTPError(400, f"رقم الجوال مسجل لموظف ثاني ({r['name_ar']})")
 
 
 @route("POST", "/api/admin/employees", "admin")
@@ -476,7 +537,11 @@ def employee_get(req):
         return out
     out["salary_history"] = db.q("SELECT effective_date, basic, housing, transport, other_allowance FROM salary_history "
                                  "WHERE employee_id=? ORDER BY effective_date DESC, id DESC LIMIT 12", (e["id"],))
-    out["documents"] = db.q("SELECT * FROM documents WHERE employee_id=? ORDER BY expiry_date", (e["id"],))
+    out["documents"] = latest_documents("WHERE d.employee_id=?", (e["id"],))
+    out["missing_docs"] = missing_docs(e, {r["doc_type"] for r in out["documents"]}) if e["status"] == "active" else []
+    st = db.q1("SELECT id, end_date, total, created_by_name, created_at, paid_at, data FROM settlements WHERE employee_id=?", (e["id"],))
+    out["settlement"] = {**{k: st[k] for k in ("id", "end_date", "total", "created_by_name", "created_at", "paid_at")},
+                         "pay_by": json.loads(st["data"])["pay_by"]} if st else None
     out["advances"] = advances_for(e["id"])
     out["leaves"] = db.q("SELECT * FROM leave_requests WHERE employee_id=? ORDER BY start_date DESC LIMIT 30", (e["id"],))
     out["adjustments"] = db.q("SELECT * FROM leave_adjustments WHERE employee_id=? ORDER BY id DESC", (e["id"],))
@@ -492,25 +557,62 @@ def employee_update(req):
     _unique_check(data, eid)
     if not data:
         return {"ok": True}
-    data["updated_at"] = db.now_s()
-    db.x(f"UPDATE employees SET {','.join(k + '=?' for k in data)} WHERE id=?", (*data.values(), eid))
-    if any(k in data and float(data[k] or 0) != float(e[k] or 0) for k in SALARY_KEYS):
-        # A raise applies from its effective date; earlier cycles keep the old salary when recomputed.
-        effective = iso(b, "salary_effective") or db.today().isoformat()
-        record_salary(eid, dict(e, **data), effective, actor(req))
-    changed = {k: v for k, v in data.items() if k != "updated_at" and str(e.get(k)) != str(v)}
-    db.audit(actor(req), "employee.update", "employee", eid, changed)
+    who, log, retro, since = actor(req), {}, [], None
+    now = payroll.salary_for(e, db.today())
+    pay = {k: data.pop(k) for k in SALARY_KEYS if k in data}
+    if any(abs(float(v or 0) - now[k]) >= 0.005 for k, v in pay.items()):
+        # A raise applies from its own day; the days before it keep the old salary, wherever they are paid.
+        new, since = {**now, **pay}, iso(b, "salary_effective") or db.today().isoformat()
+        plan = db.q1("SELECT effective_date FROM salary_history WHERE employee_id=? AND effective_date > ? AND effective_date > ?", (eid, since, db.today().isoformat()))
+        if plan:
+            from .payroll_export import day_ar
+            raise HTTPError(400, f"فيه راتب جديد مجدول من {day_ar(plan['effective_date'])}. ألغه من صفحته أول، ثم عدّل الراتب")
+        db.x("DELETE FROM salary_history WHERE employee_id=? AND effective_date >= ? AND effective_date > ?", (eid, since, e["hire_date"]))
+        record_salary(eid, new, since, who)
+        data.update(new)
+        log["salary"] = {"from": payroll.r2(sum(now.values())), "to": payroll.r2(sum(new.values())), "since": since}
+    week = data.pop("default_week", None)
+    if week is not None and json.loads(week) != {k: int(v) for k, v in attendance.week_of(e).items()}:
+        start = iso(b, "week_effective") or (db.today() + timedelta(days=1)).isoformat()
+        attendance.set_week(e, week, start, who)
+        data["default_week"] = week
+        log["week_since"] = start
+        since = min(since or start, start)
+    if data:
+        data["updated_at"] = db.now_s()
+        db.x(f"UPDATE employees SET {','.join(k + '=?' for k in data)} WHERE id=?", (*data.values(), eid))
+    if since:
+        retro = payroll.retro_since(since, who, [eid])
+    changed = {k: v for k, v in data.items() if k not in ("updated_at", "default_week", *SALARY_KEYS) and str(e.get(k) or "") != str(v or "")}
+    if changed or log:
+        db.audit(who, "employee.update", "employee", eid, {**changed, **log})
+    return {"ok": True, "retro": retro}
+
+
+@route("POST", "/api/admin/employees/{eid}/cancel-change", "admin")
+def employee_cancel_change(req):
+    """Drop a raise or a weekly schedule that is set to start later."""
+    e = get_emp(int(req.params["eid"]))
+    kind, today = choice(req.json(), "kind", ["salary", "week"]), db.today().isoformat()
+    if kind == "salary":
+        db.x("DELETE FROM salary_history WHERE employee_id=? AND effective_date > ?", (e["id"], today))
+        sal = payroll.salary_for(e, today)
+        db.x(f"UPDATE employees SET {','.join(k + '=?' for k in sal)} WHERE id=?", (*sal.values(), e["id"]))
+    else:
+        db.x("DELETE FROM week_history WHERE employee_id=? AND effective_date > ?", (e["id"], today))
+        db.x("UPDATE employees SET default_week=? WHERE id=?", (json.dumps(attendance.week_of(e)), e["id"]))
+    db.audit(actor(req), "employee.cancel_change", "employee", e["id"], {"kind": kind})
     return {"ok": True}
 
 
 @route("POST", "/api/admin/employees/{eid}/reset-pin", "admin")
 def employee_reset_pin(req):
     eid = int(req.params["eid"])
-    get_emp(eid)
+    e = get_emp(eid)
     pin = security.random_pin()
     db.x("UPDATE employees SET pin_hash=?, must_change_pin=1 WHERE id=?", (security.hash_secret(pin), eid))
     security.end_all_sessions("employee", eid)
-    db.audit(actor(req), "employee.reset_pin", "employee", eid)
+    db.audit(actor(req), "employee.reset_pin", "employee", eid, {"name": e["name_ar"]})
     return {"ok": True, "pin": pin}
 
 
@@ -523,7 +625,7 @@ def employee_eos(req):
     if reason not in labor.END_REASONS:
         raise HTTPError(400, "سبب غير معروف")
     wage = sum(payroll.salary_for(e, end).values())  # last actual wage (Art. 2 and 84)
-    award = labor.eos_award(wage, e["hire_date"], end, reason, unpaid_leave_days(e["id"], end))
+    award = labor.eos_award(wage, e["hire_date"], end, reason, suspended_days(e["id"], end))
     bal = leave_balance(e, end)
     daily = wage / float(st["day_divisor"])
     award.update(wage=round(wage, 2), leave_balance=bal["balance"], leave_compensation=round(max(bal["balance"], 0) * daily, 2),
@@ -534,12 +636,11 @@ def employee_eos(req):
     return award
 
 
-def unpaid_leave_days(eid, until):
-    total = 0
-    for lv in db.q("SELECT start_date, end_date FROM leave_requests WHERE employee_id=? AND status='approved' "
-                   "AND leave_type IN ('unpaid','emergency') AND start_date <= ?", (eid, str(until))):
-        total += (min(labor.d(lv["end_date"]), labor.d(until)) - labor.d(lv["start_date"])).days + 1
-    return total
+def suspended_days(eid, until):
+    """Days of long unpaid leave that count neither as service nor towards annual leave (Art. 116)."""
+    return labor.suspended_days([(r["start_date"], r["end_date"]) for r in db.q(
+        "SELECT start_date, end_date FROM leave_requests WHERE employee_id=? AND status='approved' AND leave_type IN ('unpaid','emergency') "
+        "AND start_date <= ?", (eid, str(until)))], until)
 
 
 def annual_leave_days(e, start, end):
@@ -556,7 +657,7 @@ def leave_balance(e, as_of=None):
     if e.get("end_date") and labor.d(e["end_date"]) < as_of:
         as_of = labor.d(e["end_date"])  # no accrual after the last working day
     since = max(labor.d(e["hire_date"]), labor.d(e.get("leave_opening_date") or e["hire_date"]))
-    accrued = labor.annual_accrued(e["hire_date"], as_of, e["leave_opening"] or 0, since.isoformat())
+    accrued = labor.annual_accrued(e["hire_date"], as_of, e["leave_opening"] or 0, since.isoformat(), suspended_days(e["id"], as_of))
     taken = 0
     for lv in db.q("SELECT * FROM leave_requests WHERE employee_id=? AND leave_type='annual' AND status='approved' "
                    "AND end_date >= ? AND start_date <= ?", (e["id"], since.isoformat(), as_of.isoformat())):
@@ -571,46 +672,130 @@ def leave_balance(e, as_of=None):
         upcoming += annual_leave_days(e, max(labor.d(lv["start_date"]), as_of + timedelta(days=1)), labor.d(lv["end_date"]))
     years = labor.service_years(e["hire_date"], as_of)
     return {"accrued": round(accrued, 2), "taken": taken, "adjustments": adj, "pending": pending, "upcoming": upcoming,
-            "balance": round(accrued - taken + adj, 2), "entitlement": 30 if years >= 5 else 21,
+            "balance": round(accrued - taken + adj, 2), "available": round(accrued - taken + adj - upcoming, 2), "entitlement": 30 if years >= 5 else 21,
             "service_years": round(years, 2)}
 
 
 # ------------------------------------------------------- final settlement
-def settlement(e, end, reason, notice_pay=0.0):
-    """Final settlement: salary up to the last day + end-of-service award + unused leave − the whole outstanding advance."""
+def remaining_contract(e, end_d):
+    """Art. 77: a fixed contract ended early without a valid reason may cost the wage of what is left of it, never under two months."""
+    if e["contract_type"] != "fixed" or not e.get("contract_end") or labor.d(e["contract_end"]) <= end_d:
+        return None
+    left = (labor.d(e["contract_end"]) - end_d).days
+    return {"until": e["contract_end"], "days": left, "months": round(left / 30.4, 1)}
+
+
+def settlement(e, end, reason, notice_pay=0.0, art77=0.0):
+    """Final settlement: salary up to the last day + end-of-service award + unused leave − the whole outstanding advance.
+    When the last cycle was already paid, only what changed in it and what is still owed is settled here."""
     st = db.get_settings()
     end_d = labor.d(end)
     cstart, cend = payroll.cycle_for(end_d, st["cycle_start_day"])
     emp = dict(e, end_date=end_d.isoformat())
     run = db.q1("SELECT * FROM payroll_runs WHERE cycle_end=? AND status IN ('approved','published')", (cend.isoformat(),))
     att = attendance.compute([emp], cstart - timedelta(days=6), cend)[emp["id"]]
-    line = payroll.compute_line(emp, cstart, cend, att[6:], st, prior_days=att[:6], final=True,
-                                run_id=run["id"] if run else None)
+    line = payroll.compute_line(emp, cstart, cend, att[6:], st, prior_days=att[:6], final=True)
     wage = sum(payroll.salary_for(e, end_d).values())
-    award = labor.eos_award(wage, e["hire_date"], end_d, reason, unpaid_leave_days(e["id"], end_d))
+    award = labor.eos_award(wage, e["hire_date"], end_d, reason, suspended_days(e["id"], end_d))
     bal = leave_balance(emp, end_d)
     leave_comp = labor.round2(max(bal["balance"], 0) * wage / float(st["day_divisor"]))
-    salary_part = 0.0 if run else line["net"]
-    total = labor.round2(salary_part + award["award"] + leave_comp + float(notice_pay or 0))
+    r2 = payroll.r2
+    from .payroll_export import day_ar
+    if run:
+        pay_rows = payroll.settlement_extras(emp, run)
+    else:
+        days = line["employed_days"]
+        since = max(cstart, labor.d(e["hire_date"]))
+        same = since.month == end_d.month
+        pay_rows = [{"label": f"راتب {count_ar(days, 'يوم', 'يومين', 'أيام')}، {f'{since.day} – {day_ar(end_d, False)}' if same else f'{day_ar(since, False)} – {day_ar(end_d, False)}'}",
+                     "label_en": f"Salary, {days} days, {since.day if same else str(since.day) + ' ' + since.strftime('%B')} – {end_d.day} {end_d.strftime('%B')}", "amount": line["earned"]}]
+        for key, ar, en, sign in (("ot_pay", "أوفر تايم", "Overtime", 1), ("absent_deduction", "خصم الغياب", "Absence", -1),
+                                  ("late_deduction", "خصم التأخير والخروج المبكر", "Late / early leave", -1),
+                                  ("unpaid_leave_deduction", "خصم إجازة بدون أجر", "Unpaid leave", -1), ("sick_deduction", "خصم الإجازة المرضية", "Sick leave", -1),
+                                  ("gosi_employee", "التأمينات على الموظف", "GOSI (employee)", -1), ("advance_deduction", "المتبقي من السلف", "Advance balance", -1)):
+            if line[key]:
+                pay_rows.append({"label": ar, "label_en": en, "amount": r2(sign * line[key])})
+        from .api_portal import CATEGORY_EN, NOTE_EN
+        pay_rows += [{"label": a["note"], "amount": sign * a["amount"], "label_en": None if a["category"] == "retro" else NOTE_EN.get(a["note"]) or CATEGORY_EN.get(a["category"]) or "Other"}
+                     for sign, items in ((1, line["additions"]), (-1, line["deductions"])) for a in items]
+    salary_part = r2(sum(x["amount"] for x in pay_rows))
+    notice, comp = r2(notice_pay or 0), r2(art77 or 0)
     days = 7 if reason in ("employer_termination", "contract_end", "art81", "probation") else 14
-    return {"end_date": end_d.isoformat(), "reason": reason, "reason_ar": labor.END_REASONS[reason]["ar"],
-            "cycle": {"start": cstart.isoformat(), "end": cend.isoformat(), "already_paid": bool(run)},
-            "salary": line, "salary_part": salary_part, "eos": award, "wage": labor.round2(wage),
-            "leave_balance": bal["balance"], "leave_compensation": leave_comp, "notice_pay": labor.round2(float(notice_pay or 0)),
-            "total": total, "pay_by": (end_d + timedelta(days=days)).isoformat(), "pay_by_days": days,
-            "employee": {"name_ar": e["name_ar"], "name_en": e.get("name_en"), "emp_no": e["emp_no"], "id_number": e.get("id_number"),
-                         "nationality": e.get("nationality"), "job_title": e.get("job_title"), "hire_date": e["hire_date"]},
-            "company_ar": st["company_name_ar"], "company_en": st["company_name_en"]}
+    left = remaining_contract(e, end_d)
+    out = {"end_date": end_d.isoformat(), "reason": reason, "reason_ar": labor.END_REASONS[reason]["ar"], "reason_en": labor.END_REASONS[reason]["en"],
+           "cycle": {"start": cstart.isoformat(), "end": cend.isoformat(), "already_paid": bool(run)}, "covers_cycle": not run,
+           "salary": line, "salary_rows": pay_rows, "salary_part": salary_part, "eos": award, "wage": r2(wage),
+           "leave_balance": bal["balance"], "leave_compensation": leave_comp, "notice_pay": notice, "art77": comp,
+           "contract_left": left, "contract_type": e["contract_type"],
+           "art77_estimate": r2(max(wage * 2, wage / 30.0 * left["days"])) if left and reason == "employer_termination" else None,
+           "total": r2(salary_part + award["award"] + leave_comp + notice + comp),
+           "pay_by": (end_d + timedelta(days=days)).isoformat(), "pay_by_days": days,
+           "employee": {"name_ar": e["name_ar"], "name_en": e.get("name_en"), "emp_no": e["emp_no"], "id_number": e.get("id_number"),
+                        "nationality": e.get("nationality"), "job_title": e.get("job_title"), "job_title_en": e.get("job_title_en"), "hire_date": e["hire_date"]},
+           "company_ar": st["company_name_ar"], "company_en": st["company_name_en"]}
+    # An earlier cycle that is still open would be paid beside the settlement: close it first.
+    prev = db.q1("SELECT cycle_start, cycle_end FROM payroll_runs WHERE cycle_end < ? AND cycle_end >= ? AND status IN ('draft','submitted') ORDER BY cycle_end DESC LIMIT 1",
+                 (cstart.isoformat(), e["hire_date"]))
+    if not prev:        # the same when nobody has worked that cycle out yet
+        ps, pe = (x.isoformat() for x in payroll.cycle_for(cstart - timedelta(days=1)))
+        if e["hire_date"] <= pe and db.q1("SELECT 1 FROM payroll_runs WHERE cycle_end < ?", (pe,)) and not db.q1("SELECT 1 FROM payroll_runs WHERE cycle_end=?", (pe,)):
+            prev = {"cycle_start": ps, "cycle_end": pe}
+    out["blocked"] = f"اعتمد أول مسير الدورة اللي تنتهي {day_ar(prev['cycle_end'], False)}، عشان ما يضيع راتبه فيها" if prev else None
+    return out
+
+
+def read_settlement(src, e):
+    reason = src.get("reason")
+    if reason not in labor.END_REASONS:
+        raise HTTPError(400, "اختر سبب انتهاء الخدمة")
+    end = iso(src, "end_date") or e.get("end_date") or db.today().isoformat()
+    if labor.d(end) < labor.d(e["hire_date"]):
+        raise HTTPError(400, "آخر يوم عمل قبل تاريخ المباشرة")
+    return settlement(e, end, reason, num(src, "notice_pay", default=0, lo=0, hi=1_000_000), num(src, "art77", default=0, lo=0, hi=1_000_000))
 
 
 @route("GET", "/api/admin/employees/{eid}/settlement", "admin")
 def employee_settlement(req):
+    """The approved settlement as it was stored, or a calculation for the chosen day and reason."""
     e = get_emp(int(req.params["eid"]))
-    reason = req.query.get("reason") or e.get("end_reason") or "contract_end"
-    if reason not in labor.END_REASONS:
-        raise HTTPError(400, "سبب غير معروف")
-    end = iso(req.query, "end_date") or e.get("end_date") or db.today().isoformat()
-    return settlement(e, end, reason, num(req.query, "notice_pay", default=0, lo=0, hi=1_000_000))
+    st = db.q1("SELECT * FROM settlements WHERE employee_id=?", (e["id"],))
+    if st:
+        return {**json.loads(st["data"]), "approved": {k: st[k] for k in ("id", "created_by_name", "created_at", "paid_at")}}
+    return read_settlement(req.query, e)
+
+
+@route("POST", "/api/admin/employees/{eid}/settlement", "admin")
+def employee_settlement_approve(req):
+    e = get_emp(int(req.params["eid"]))
+    b = req.json()
+    data = read_settlement(b, e)
+    if data["blocked"]:
+        raise HTTPError(400, data["blocked"])
+    if b.get("total") is not None and abs(num(b, "total") - data["total"]) >= 0.01:
+        raise HTTPError(400, "تغيرت أرقام المخالصة بعد ما فتحتها. راجعها من جديد")
+    try:
+        sid = payroll.approve_settlement(e, data, actor(req), req.user)
+    except payroll.PayrollError as ex:
+        raise HTTPError(400, str(ex)) from None
+    return {"ok": True, "id": sid}
+
+
+@route("POST", "/api/admin/settlements/{sid}/{action}", "admin")
+def settlement_action(req):
+    st = db.q1("SELECT * FROM settlements WHERE id=?", (int(req.params["sid"]),))
+    if not st:
+        raise HTTPError(404, "المخالصة غير موجودة")
+    if req.params["action"] == "paid":
+        db.x("UPDATE settlements SET paid_at=? WHERE id=?", (db.now_s(), st["id"]))
+        db.audit(actor(req), "settlement.paid", "employee", st["employee_id"], {"total": st["total"]})
+    elif req.params["action"] == "cancel":
+        try:
+            payroll.cancel_settlement(st, actor(req))
+        except payroll.PayrollError as ex:
+            raise HTTPError(400, str(ex)) from None
+    else:
+        raise HTTPError(404, "إجراء غير معروف")
+    return {"ok": True}
 
 
 def salary_certificate(e):
@@ -618,7 +803,7 @@ def salary_certificate(e):
     sal = payroll.salary_for(e, db.today())
     return {"date": db.today().isoformat(), "company_ar": st["company_name_ar"], "company_en": st["company_name_en"],
             "name_ar": e["name_ar"], "name_en": e.get("name_en"), "nationality": e.get("nationality"),
-            "id_number": e.get("id_number"), "job_title": e.get("job_title"), "hire_date": e["hire_date"],
+            "id_number": e.get("id_number"), "job_title": e.get("job_title"), "job_title_en": e.get("job_title_en"), "hire_date": e["hire_date"],
             "basic": sal["basic"], "housing": sal["housing"], "transport": sal["transport"], "other_allowance": sal["other_allowance"],
             "gross": labor.round2(sum(sal.values())), "still_employed": e["status"] == "active"}
 
@@ -676,11 +861,22 @@ def shift_create(req):
 
 @route("PUT", "/api/admin/shifts/{sid}", "admin")
 def shift_update(req):
-    sid = int(req.params["sid"])
-    d_ = read_shift(req.json())
+    """New times start on `effective` (tomorrow unless said otherwise); days already worked keep the times they were worked under."""
+    sid, b = int(req.params["sid"]), req.json()
+    d_ = read_shift(b)
+    old = db.q1("SELECT * FROM shifts WHERE id=?", (sid,))
+    if not old:
+        raise HTTPError(404, "الشفت غير موجود")
+    retro, since = [], None
+    same = all(old[k] == d_[k] for k in ("start_time", "end_time", "break_minutes")) and json.loads(old["day_overrides"] or "{}") == json.loads(d_["day_overrides"])
+    if not same:
+        since = iso(b, "effective") or (db.today() + timedelta(days=1)).isoformat()
+        attendance.set_shift_times(old, d_, since, actor(req))
     db.x(f"UPDATE shifts SET {','.join(k + '=?' for k in d_)} WHERE id=?", (*d_.values(), sid))
-    db.audit(actor(req), "shift.update", "shift", sid, d_)
-    return {"ok": True}
+    if since and since <= db.today().isoformat():
+        retro = payroll.retro_since(since, actor(req))
+    db.audit(actor(req), "shift.update", "shift", sid, {**d_, "since": since})
+    return {"ok": True, "retro": retro}
 
 
 @route("POST", "/api/admin/holidays", "admin")
@@ -692,14 +888,17 @@ def holiday_add(req):
     for day in labor.daterange(start, end):
         db.x("INSERT OR REPLACE INTO holidays(date, name) VALUES (?,?)", (day.isoformat(), name))
     db.audit(actor(req), "holiday.add", "holiday", start, {"end": end, "name": name})
-    return {"ok": True}
+    return {"ok": True, "retro": payroll.retro_since(start, actor(req))}
 
 
 @route("DELETE", "/api/admin/holidays/{hid}", "admin")
 def holiday_delete(req):
-    db.x("DELETE FROM holidays WHERE id=?", (int(req.params["hid"]),))
-    db.audit(actor(req), "holiday.delete", "holiday", req.params["hid"])
-    return {"ok": True}
+    h = db.q1("SELECT * FROM holidays WHERE id=?", (int(req.params["hid"]),))
+    if not h:
+        raise HTTPError(404, "الإجازة غير موجودة")
+    db.x("DELETE FROM holidays WHERE id=?", (h["id"],))
+    db.audit(actor(req), "holiday.delete", "holiday", h["id"], {"date": h["date"], "name": h["name"]})
+    return {"ok": True, "retro": payroll.retro_since(h["date"], actor(req))}
 
 
 # ---------------------------------------------------------------- roster
@@ -708,24 +907,29 @@ def roster(req):
     start = labor.d(iso(req.query, "start") or business_today().isoformat())
     days = int(num(req.query, "days", default=7, lo=1, hi=31))
     end = start + timedelta(days=days - 1)
-    emps = db.q("SELECT * FROM employees WHERE status='active' ORDER BY emp_no")
+    emps = db.q("SELECT * FROM employees WHERE status='active' AND attendance_exempt=0 ORDER BY emp_no")
     ctx = attendance.Context(start, end, emps)
-    grid = []
+    grid, cover_count = [], {day.isoformat(): {} for day in labor.daterange(start, end)}
     for e in emps:
-        row = {"employee_id": e["id"], "name": e["name_ar"], "cells": [], "hours": 0.0, "health_expired": health_expired(e["id"])}
+        row = {"employee_id": e["id"], "name": e["name_ar"], "phone": e.get("phone"), "lang": e["lang"], "cells": [], "hours": 0.0,
+               "cap": round(attendance.week_cap_minutes(e, end, ctx.settings) / 60, 2) if days == 7 else None, "health_expired": health_expired(e["id"])}
         for day in labor.daterange(start, end):
             sh, src, cover = ctx.scheduled(e, day)
             lv = ctx.leaves.get((e["id"], day.isoformat()))
+            usual = ctx.usual(e, day)
             cell = {"date": day.isoformat(), "shift_id": sh["id"] if sh else None, "source": src, "cover": cover,
+                    "note": (ctx.roster.get((e["id"], day.isoformat())) or {}).get("note"), "usual_id": usual["id"] if usual else None,
                     "leave": lv["leave_type"] if lv else None, "holiday": ctx.holidays.get(day.isoformat())}
             if sh and not lv:
                 st, en = attendance.shift_times(sh, day, ctx.settings)
                 cell["start"], cell["end"] = st, en
-                row["hours"] += labor.shift_hours(sh, day.weekday())[1]
+                a, b = attendance.shift_window(sh, day, ctx.settings)
+                row["hours"] += ((b - a).total_seconds() / 60 - int(sh["break_minutes"] or 0)) / 60
+                cover_count[day.isoformat()][sh["id"]] = cover_count[day.isoformat()].get(sh["id"], 0) + 1
             row["cells"].append(cell)
         row["hours"] = round(row["hours"], 2)
         grid.append(row)
-    return {"start": start.isoformat(), "end": end.isoformat(), "rows": grid,
+    return {"start": start.isoformat(), "end": end.isoformat(), "rows": grid, "today": business_today().isoformat(), "coverage": cover_count,
             "shifts": [shift_out(x) for x in attendance.load_shifts(False).values()]}
 
 
@@ -740,8 +944,15 @@ def roster_set(req):
     sid = b.get("shift_id")
     mode = b.get("mode", "set")  # set | default
     cover = 1 if b.get("is_cover") and sid not in (None, "", 0) else 0
+    dates = sorted(iso(dd, "date", True) for dd in dates)
+    if b.get("preview"):        # what a long change would touch, before it is saved
+        ctx = attendance.Context(dates[0], dates[-1], [get_emp(eid)])
+        now = [ctx.scheduled(ctx.employees[0], labor.d(dd))[0] for dd in dates]
+        want = int(sid) if sid not in (None, "", 0) else None
+        usual = [ctx.usual(ctx.employees[0], labor.d(dd)) for dd in dates]
+        changed = [(dd, x) for dd, x, u in zip(dates, now, usual) if (x["id"] if x else None) != ((u["id"] if u else None) if mode == "default" else want)]
+        return {"changed": len(changed), "rest_days": sum(1 for _, x in changed if x is None), "past": sum(1 for dd, _ in changed if dd < business_today().isoformat())}
     for dd in dates:
-        dd = iso(dd, "date", True)
         if mode == "default":
             db.x("DELETE FROM roster WHERE employee_id=? AND date=?", (eid, dd))
         else:
@@ -751,7 +962,7 @@ def roster_set(req):
                  "ON CONFLICT(employee_id, date) DO UPDATE SET shift_id=excluded.shift_id, note=excluded.note, is_cover=excluded.is_cover",
                  (eid, dd, int(sid) if sid not in (None, "", 0) else None, s(b, "note", max_len=120), cover))
     db.audit(actor(req), "roster.set", "employee", eid, {"dates": dates, "shift_id": sid, "mode": mode, "cover": cover})
-    return {"ok": True}
+    return {"ok": True, "retro": payroll.retro_since(dates[0], actor(req), [eid]) if dates[0] < business_today().isoformat() else []}
 
 
 # ------------------------------------------------------------ attendance
@@ -789,7 +1000,11 @@ def punch_add(req):
                    (pin, ts, "manual", note, actor(req), db.now_s()))
     db.audit(actor(req), "punch.add", "punch", pid, {"employee_id": e["id"], "ts": ts, "note": note})
     bday = (attendance.datetime.strptime(ts, attendance.FMT) - timedelta(hours=int(db.get_settings()["day_boundary_hour"]))).date()
-    return {"ok": True, "id": pid, "retro": payroll.retro_check(e["id"], bday, actor(req))}
+    rec = attendance.compute([e], bday, bday)[e["id"]][0]
+    if "missing_punch" not in rec["flags"]:     # the day is complete, so a request about its punches is answered
+        db.x("UPDATE attendance_requests SET status='approved', decided_by=?, decided_at=? WHERE employee_id=? AND date=? AND status='pending' "
+             "AND kind IN ('missing_in','missing_out','missing_both')", (actor(req), db.now_s(), e["id"], bday.isoformat()))
+    return {"ok": True, "id": pid, "incomplete": "missing_punch" in rec["flags"], "retro": payroll.retro_check(e["id"], bday, actor(req))}
 
 
 @route("POST", "/api/admin/punches/delete", "admin")
@@ -841,33 +1056,57 @@ def attendance_overtime(req):
 
 @route("GET", "/api/admin/review", "admin")
 def review(req):
-    """What needs fixing from the last few days: missing punches and unexplained absences."""
+    """What still needs fixing: missing punches and unexplained absences since the open payroll began."""
     end = business_today() - timedelta(days=1)
-    start = end - timedelta(days=int(num(req.query, "days", default=3, lo=1, hi=14)) - 1)
+    start = payroll.cycle_for(business_today())[0]
+    prev = payroll.cycle_for(start - timedelta(days=1))
+    run = db.q1("SELECT status FROM payroll_runs WHERE cycle_end=?", (prev[1].isoformat(),))
+    if run and run["status"] == "draft":        # last month's pay is not settled yet, so its open days still matter
+        start = prev[0]
+    if req.query.get("days"):
+        start = max(start, end - timedelta(days=int(num(req.query, "days", lo=1, hi=62)) - 1))
     emps = db.q("SELECT * FROM employees WHERE status='active' ORDER BY emp_no")
-    att = attendance.compute(emps, start, end)
+    asked = {(r["employee_id"], r["date"]): r for r in db.q("SELECT * FROM attendance_requests WHERE status='pending'")}
     items = []
-    for e in emps:
-        for r in att[e["id"]]:
-            kind = None
-            if "missing_punch" in r["flags"]:
-                kind = "missing_out" if r["in"] and not r["out"] else ("missing_in" if r["out"] and not r["in"] else "missing")
-            elif r["status"] == "absent" and "confirmed" not in r["flags"]:
-                kind = "absent"
-            if kind:
-                items.append({"employee_id": e["id"], "name": e["name_ar"], "phone": e.get("phone"), "kind": kind, **r})
-    pending = db.q1("SELECT COUNT(*) n FROM attendance_requests WHERE status='pending'")["n"]
-    return {"start": start.isoformat(), "end": end.isoformat(), "items": items, "pending_requests": pending}
+    if end >= start:
+        att = attendance.compute(emps, start, end)
+        for e in emps:
+            for r in att[e["id"]]:
+                kind = None
+                if "missing_punch" in r["flags"]:
+                    kind = "missing_out" if r["in"] and not r["out"] else ("missing_in" if r["out"] and not r["in"] else "missing")
+                elif r["status"] == "absent" and "confirmed" not in r["flags"]:
+                    kind = "absent"
+                if kind:
+                    q = asked.get((e["id"], r["date"]))
+                    items.append({"employee_id": e["id"], "name": e["name_ar"], "phone": e.get("phone"), "lang": e["lang"], "kind": kind,
+                                  "request": {k: q[k] for k in ("id", "kind", "time", "time_out", "note")} if q else None, **r})
+    return {"start": start.isoformat(), "end": end.isoformat(), "items": items, "pending_requests": len(asked)}
 
 
 # ------------------------------------------------------- attendance corrections requested by staff
 @route("GET", "/api/admin/attendance-requests", "admin")
 def attendance_requests(req):
     status = req.query.get("status", "pending")
-    rows = db.q("SELECT r.*, e.name_ar, e.emp_no, e.phone FROM attendance_requests r JOIN employees e ON e.id=r.employee_id "
+    rows = db.q("SELECT r.*, e.name_ar, e.emp_no, e.phone, e.lang FROM attendance_requests r JOIN employees e ON e.id=r.employee_id "
                 + ("" if status == "all" else "WHERE r.status=? ") + "ORDER BY r.created_at DESC LIMIT 200",
                 () if status == "all" else (status,))
+    for r in rows:
+        if r["status"] == "pending":
+            r["day"] = day_facts(get_emp(r["employee_id"]), r)
     return {"requests": with_deciders(rows)}
+
+
+def day_facts(e, r):
+    """What the schedule and the punches say about the day an employee asks to correct."""
+    day = labor.d(r["date"])
+    before, rec = attendance.compute([e], day - timedelta(days=1), day)[e["id"]]
+    out = {k: rec[k] for k in ("status", "shift_name", "start", "end", "in", "out", "punches", "late", "early")}
+    # After midnight people name the wrong day: 01:05 on a rest day usually means the night before.
+    t = r.get("time") or ""
+    if r["kind"] == "missing_out" and t and t < "05:00" and not rec["start"] and before["start"]:
+        out["maybe"] = {"date": before["date"], "shift_name": before["shift_name"], "in": before["in"], "out": before["out"]}
+    return out
 
 
 def correction_ts(day, hhmm_, boundary):
@@ -887,22 +1126,31 @@ def attendance_request_decide(req):
         raise HTTPError(400, "الطلب مو معلّق")
     decision = choice(b, "decision", ["approved", "rejected"])
     e = get_emp(r["employee_id"])
+    if decision == "rejected":
+        s(b, "note", True, 300)
+    day = iso(b, "date") or r["date"]           # the night before, when he named the day after it
+    if labor.d(day) not in (labor.d(r["date"]), labor.d(r["date"]) - timedelta(days=1)):
+        raise HTTPError(400, "اليوم بعيد عن يوم الطلب")
     if decision == "approved":
-        if r["kind"] in ("missing_in", "missing_out"):
-            t = s(b, "time", max_len=5) or r["time"]
-            ts = correction_ts(r["date"], hhmm(t, "time"), int(db.get_settings()["day_boundary_hour"]))
-            db.x("INSERT INTO punches(pin, ts, source, note, created_by, created_at) VALUES (?,?,?,?,?,?) "
-                 "ON CONFLICT(pin, ts) DO UPDATE SET deleted=0", (attendance.manual_pin(e), ts, "manual",
-                                                                  f"طلب تصحيح #{r['id']}: {r['note'] or ''}"[:200], actor(req), db.now_s()))
+        if r["kind"] != "excuse":
+            times = [s(b, "time", max_len=5) or r["time"]]
+            if r["kind"] == "missing_both":
+                times.append(s(b, "time_out", max_len=5) or r["time_out"])
+            for t in times:
+                ts = correction_ts(day, hhmm(t, "time"), int(db.get_settings()["day_boundary_hour"]))
+                db.x("INSERT INTO punches(pin, ts, source, note, created_by, created_at) VALUES (?,?,?,?,?,?) "
+                     "ON CONFLICT(pin, ts) DO UPDATE SET deleted=0", (attendance.manual_pin(e), ts, "manual",
+                                                                      f"طلب تصحيح #{r['id']}: {r['note'] or ''}"[:200], actor(req), db.now_s()))
         else:
             db.x("INSERT INTO attendance_overrides(employee_id, date, status, note, created_by, created_at) VALUES (?,?,?,?,?,?) "
                  "ON CONFLICT(employee_id, date) DO UPDATE SET status=excluded.status, note=excluded.note",
                  (e["id"], r["date"], "excused", (r["note"] or "عذر مقبول")[:200], actor(req), db.now_s()))
     db.x("UPDATE attendance_requests SET status=?, admin_note=?, decided_by=?, decided_at=? WHERE id=?",
          (decision, s(b, "note", max_len=300), actor(req), db.now_s(), r["id"]))
-    db.audit(actor(req), f"attendance_request.{decision}", "attendance_request", r["id"])
-    retro = payroll.retro_check(e["id"], r["date"], actor(req)) if decision == "approved" else None
-    return {"ok": True, "retro": retro}
+    db.audit(actor(req), f"attendance_request.{decision}", "attendance_request", r["id"], {"employee_id": e["id"], "date": day, "kind": r["kind"]})
+    retro = payroll.retro_check(e["id"], day, actor(req)) if decision == "approved" else None
+    rec = attendance.compute([e], day, day)[e["id"]][0]
+    return {"ok": True, "retro": retro, "incomplete": decision == "approved" and r["kind"] != "excuse" and "missing_punch" in rec["flags"], "date": day}
 
 
 @route("GET", "/api/admin/attendance-requests/{rid}/file", "admin")
@@ -939,6 +1187,7 @@ def import_punches(req):
     added = adms.ingest_punches(rows, "import", actor=actor(req))
     db.audit(actor(req), "punch.import", "file", f.get("name"), {"rows": len(rows), "added": added})
     info["added"] = added
+    info["retro"] = payroll.retro_since(info["from"][:10], actor(req)) if added else []
     return info
 
 
@@ -1068,16 +1317,60 @@ def leave_retro(lv, who):
     return out
 
 
+def leave_effect(e, ltype, start, end, days):
+    """What a leave does to pay and balance, in one sentence for the person deciding."""
+    paid = labor.LEAVE_TYPES[ltype]["paid"]
+    if paid == "none":
+        daily = sum(payroll.salary_for(e, start).values()) / float(db.get_settings()["day_divisor"])
+        return {"kind": "unpaid", "amount": payroll.r2(daily * days)}
+    if ltype == "annual":
+        bal = leave_balance(e, start)
+        return {"kind": "balance", "after": round(bal["available"] - days, 2), "available": bal["available"]}
+    return {"kind": "sick" if paid == "sick" else "paid"}
+
+
+def leave_coverage(e, start, end):
+    """Who is left on this employee's shift each day of a leave (first two weeks)."""
+    a = max(labor.d(start), business_today())
+    b = min(labor.d(end), a + timedelta(days=13))
+    if b < a:
+        return []
+    ctx = attendance.Context(a, b, db.q("SELECT * FROM employees WHERE status='active' AND attendance_exempt=0"))
+    out = []
+    for day in labor.daterange(a, b):
+        mine = ctx.scheduled(e, day)[0]
+        if not mine:
+            continue
+        left = [x["name_ar"] for x in ctx.employees if x["id"] != e["id"] and (ctx.scheduled(x, day)[0] or {}).get("id") == mine["id"]
+                and (x["id"], day.isoformat()) not in ctx.leaves]
+        out.append({"date": day.isoformat(), "shift": mine["name"], "left": left})
+    return out
+
+
+@route("GET", "/api/admin/inbox", "admin")
+def inbox(req):
+    """Every kind of request in one answer, with the facts a decision depends on."""
+    out = {**leaves(req), **attendance_requests(req), **swaps(req)}
+    if not is_supervisor(req):
+        out.update(advances(req))
+    out.pop("types", None)
+    return out
+
+
 @route("GET", "/api/admin/leaves", "admin")
 def leaves(req):
     status = req.query.get("status", "pending")
-    rows = db.q("SELECT l.*, e.name_ar, e.emp_no FROM leave_requests l JOIN employees e ON e.id=l.employee_id "
+    rows = db.q("SELECT l.*, e.name_ar, e.emp_no, e.phone, e.lang FROM leave_requests l JOIN employees e ON e.id=l.employee_id "
                 + ("" if status == "all" else "WHERE l.status=? ") + "ORDER BY l.created_at DESC LIMIT 300",
                 () if status == "all" else (status,))
     for r in rows:
         r["type_ar"] = labor.LEAVE_TYPES.get(r["leave_type"], {}).get("ar", r["leave_type"])
-        if r["leave_type"] == "annual":
-            r["balance"] = leave_balance(get_emp(r["employee_id"]))["balance"]
+        if r["status"] == "pending":
+            e = get_emp(r["employee_id"])
+            r["coverage"] = leave_coverage(e, r["start_date"], r["end_date"])
+            if not is_supervisor(req):
+                r["balance"] = leave_balance(e)["available"]
+                r["effect"] = leave_effect(e, r["leave_type"], r["start_date"], r["end_date"], r["days"])
     return {"leaves": with_deciders(rows), "types": labor.LEAVE_TYPES}
 
 
@@ -1097,6 +1390,17 @@ def leave_create(req):
     return {"ok": True, "id": lid, "notes": notes, "retro": retro}
 
 
+@route("GET", "/api/admin/leaves/effect", "admin")
+def leave_effect_view(req):
+    """The same sentence for a leave being typed or changed to another type."""
+    e = get_emp(int(num(req.query, "employee_id", True)))
+    ltype, start, end = s(req.query, "leave_type", True, 30), iso(req.query, "start_date", True), iso(req.query, "end_date", True)
+    if ltype not in labor.LEAVE_TYPES or labor.d(end) < labor.d(start) or (labor.d(end) - labor.d(start)).days > 180:
+        raise HTTPError(400, "راجع النوع والتواريخ")
+    days = leave_days(ltype, start, end, e)
+    return {"days": days, "coverage": leave_coverage(e, start, end), "effect": None if is_supervisor(req) else leave_effect(e, ltype, start, end, days)}
+
+
 @route("POST", "/api/admin/leaves/{lid}/decide", "admin")
 def leave_decide(req):
     b = req.json()
@@ -1106,6 +1410,8 @@ def leave_decide(req):
     decision = choice(b, "decision", ["approved", "rejected", "cancelled"])
     if decision == "approved" and lv["status"] != "pending":
         raise HTTPError(400, "الطلب مو معلّق")
+    if decision != "approved":
+        s(b, "note", True, 300)     # refusing or cancelling needs a reason, and the employee reads it
     ltype = lv["leave_type"]
     if decision == "approved" and b.get("leave_type") and b["leave_type"] != ltype:
         # The owner may approve as another type, e.g. an emergency leave taken from the annual balance.
@@ -1114,10 +1420,11 @@ def leave_decide(req):
         db.x("UPDATE leave_requests SET leave_type=?, days=? WHERE id=?", (ltype, days, lv["id"]))
     db.x("UPDATE leave_requests SET status=?, admin_note=?, decided_by=?, decided_at=? WHERE id=?",
          (decision, s(b, "note", max_len=300), actor(req), db.now_s(), lv["id"]))
-    db.audit(actor(req), f"leave.{decision}", "leave", lv["id"], {"type": ltype})
+    db.audit(actor(req), f"leave.{decision}", "leave", lv["id"], {"type": ltype, "employee_id": lv["employee_id"], "start": lv["start_date"], "end": lv["end_date"]})
     retro = leave_retro(lv, actor(req)) if decision in ("approved", "cancelled") else []
-    if decision in ("rejected", "cancelled"):
+    if decision == "rejected":      # a cancelled leave keeps its report: it may be asked for in an inspection
         delete_upload(lv["attachment"])
+        db.x("UPDATE leave_requests SET attachment=NULL, attachment_orig=NULL WHERE id=?", (lv["id"],))
     return {"ok": True, "retro": retro}
 
 
@@ -1146,21 +1453,37 @@ def advances_for(eid):
     rows = db.q("SELECT * FROM advances WHERE employee_id=? ORDER BY id DESC", (eid,))
     for a in rows:
         a["balance"] = payroll.advance_balance(a) if a["status"] in ("approved", "paid_off") else None
+        a["payments"] = db.q("SELECT id, amount, date, note FROM advance_payments WHERE advance_id=? ORDER BY date, id", (a["id"],))
     return rows
 
 
 @route("GET", "/api/admin/advances", "admin")
 def advances(req):
     status = req.query.get("status", "pending")
-    rows = db.q("SELECT a.*, e.name_ar, e.emp_no, (e.basic+e.housing+e.transport+e.other_allowance) gross FROM advances a "
+    rows = db.q("SELECT a.*, e.name_ar, e.emp_no, e.phone, e.lang FROM advances a "
                 "JOIN employees e ON e.id=a.employee_id " + ("" if status == "all" else "WHERE a.status=? ")
                 + "ORDER BY a.created_at DESC LIMIT 300", () if status == "all" else (status,))
     for a in rows:
+        a["gross"] = labor.round2(sum(payroll.salary_for(get_emp(a["employee_id"]), db.today()).values()))
         a["balance"] = payroll.advance_balance(a) if a["status"] in ("approved", "paid_off") else None
+        a["taken"] = db.q1("SELECT COUNT(*) n FROM advance_deductions WHERE advance_id=?", (a["id"],))["n"]
         a["outstanding"] = labor.round2(sum(payroll.advance_balance(x) for x in db.q(
             "SELECT * FROM advances WHERE employee_id=? AND status='approved'", (a["employee_id"],))))
     cstart, cend = payroll.cycle_for(business_today())
-    return {"advances": with_deciders(rows), "next_cycle_end": cend.isoformat()}
+    cycles = [cend]
+    while len(cycles) < 6:
+        cycles.append(payroll.cycle_for(cycles[-1] + timedelta(days=1))[1])
+    st = db.get_settings()
+    return {"advances": with_deciders(rows), "next_cycle_end": cend.isoformat(), "max_no_consent_pct": st["max_loan_deduction_pct"],
+            "max_total_pct": st["max_total_deduction_pct"],
+            "cycles": [{"end": c.isoformat(), "pay_date": payroll.pay_date_for(c, st)} for c in cycles]}
+
+
+def check_installment(e, inst):
+    """Half the wage is the most that may be taken from one salary (Art. 93)."""
+    gross = sum(payroll.salary_for(e, db.today()).values())
+    if inst > gross * float(db.get_settings()["max_total_deduction_pct"]) / 100 + 0.005:
+        raise HTTPError(400, f"القسط {inst:,.2f} أكثر من نصف راتبه ({gross:,.2f}). قسّمه على أشهر أكثر (المادة 93)")
 
 
 @route("POST", "/api/admin/advances", "admin")
@@ -1172,6 +1495,7 @@ def advance_create(req):
     start_cycle = iso(b, "start_cycle") or payroll.cycle_for(business_today())[1].isoformat()
     start_cycle = payroll.cycle_by_end(start_cycle)[1].isoformat()
     inst = num(b, "monthly_installment", default=round(amount / months, 2), lo=1)
+    check_installment(e, inst)
     consent = 1 if b.get("employee_consent") else 0
     aid = db.x("INSERT INTO advances(employee_id, amount, months, reason, employee_consent, status, approved_amount, "
                "monthly_installment, start_cycle, decided_by, decided_at, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1191,6 +1515,7 @@ def advance_decide(req):
     if decision == "approved":
         amount = num(b, "approved_amount", default=a["amount"], lo=1)
         inst = num(b, "monthly_installment", default=round(amount / max(a["months"], 1), 2), lo=1)
+        check_installment(get_emp(a["employee_id"]), inst)
         start_cycle = payroll.cycle_by_end(iso(b, "start_cycle") or payroll.cycle_for(business_today())[1].isoformat())[1]
         consented = a["amount"] / max(a["months"], 1)
         consent = a["employee_consent"] if inst <= consented + 0.01 else 0  # consent covered the requested terms only
@@ -1199,18 +1524,68 @@ def advance_decide(req):
              (amount, inst, start_cycle.isoformat(), s(b, "note", max_len=300), actor(req), db.now_s(), consent, a["id"]))
     else:
         db.x("UPDATE advances SET status='rejected', admin_note=?, decided_by=?, decided_at=? WHERE id=?",
-             (s(b, "note", max_len=300), actor(req), db.now_s(), a["id"]))
-    db.audit(actor(req), f"advance.{decision}", "advance", a["id"])
+             (s(b, "note", True, 300), actor(req), db.now_s(), a["id"]))
+    db.audit(actor(req), f"advance.{decision}", "advance", a["id"], {"employee_id": a["employee_id"], "amount": a["amount"]})
+    return {"ok": True}
+
+
+@route("PUT", "/api/admin/advances/{aid}", "admin")
+def advance_edit(req):
+    """Change the instalment or the first payroll of an approved advance, record a cash repayment, or cancel one nothing was taken from."""
+    b = req.json()
+    a = db.q1("SELECT * FROM advances WHERE id=?", (int(req.params["aid"]),))
+    if not a or a["status"] not in ("approved", "paid_off"):
+        raise HTTPError(400, "السلفة مو معتمدة")
+    what = choice(b, "do", ["installment", "cash", "cancel"])
+    bal = payroll.advance_balance(a)
+    log = {"employee_id": a["employee_id"], "do": what}
+    if what == "installment":
+        inst = num(b, "monthly_installment", True, lo=1, hi=500_000)
+        check_installment(get_emp(a["employee_id"]), inst)
+        consent = a["employee_consent"] if inst <= float(a["monthly_installment"] or 0) + 0.01 else (1 if b.get("consent") else 0)
+        start = payroll.cycle_by_end(iso(b, "start_cycle") or a["start_cycle"])[1].isoformat()
+        db.x("UPDATE advances SET monthly_installment=?, start_cycle=?, employee_consent=? WHERE id=?", (inst, start, consent, a["id"]))
+        log["installment"] = inst
+    elif what == "cash":
+        amount = num(b, "amount", True, lo=1, hi=500_000)
+        if amount > bal + 0.005:
+            raise HTTPError(400, f"المتبقي {bal:,.2f} فقط")
+        db.x("INSERT INTO advance_payments(advance_id, amount, date, note, created_by, created_at) VALUES (?,?,?,?,?,?)",
+             (a["id"], payroll.r2(amount), iso(b, "date") or db.today().isoformat(), s(b, "note", max_len=200), actor(req), db.now_s()))
+        if bal - amount < 0.005:
+            db.x("UPDATE advances SET status='paid_off' WHERE id=?", (a["id"],))
+        log["amount"] = amount
+    else:
+        if db.q1("SELECT 1 FROM advance_deductions WHERE advance_id=? UNION SELECT 1 FROM advance_payments WHERE advance_id=?", (a["id"], a["id"])):
+            raise HTTPError(400, "انسدد جزء من السلفة، فما تنلغي. سدد الباقي نقدًا أو عدّل القسط")
+        db.x("UPDATE advances SET status='cancelled', admin_note=? WHERE id=?", (s(b, "note", True, 300), a["id"]))
+    db.audit(actor(req), "advance.edit", "advance", a["id"], log)
     return {"ok": True}
 
 
 # ----------------------------------------------------------------- swaps
 @route("GET", "/api/admin/swaps", "admin")
 def swaps(req):
-    rows = db.q("SELECT w.*, a.name_ar requester, b.name_ar target FROM swap_requests w "
+    rows = db.q("SELECT w.*, a.name_ar requester, b.name_ar target, a.phone, a.lang, b.phone target_phone, b.lang target_lang FROM swap_requests w "
                 "JOIN employees a ON a.id=w.requester_id JOIN employees b ON b.id=w.target_id "
                 "ORDER BY w.created_at DESC LIMIT 200")
+    for w in rows:
+        if w["status"].startswith("pending"):
+            w["shifts"] = swap_shifts(w)
     return {"swaps": with_deciders(rows)}
+
+
+def swap_shifts(w):
+    """The shift each of the two has on that day: approving gives each one the other's."""
+    day = labor.d(w["date"])
+    a, b = get_emp(w["requester_id"]), get_emp(w["target_id"])
+    ctx = attendance.Context(day, day, [a, b])
+    out = {}
+    for key, e in (("requester", a), ("target", b)):
+        sh = ctx.scheduled(e, day)[0]
+        st, en = attendance.shift_times(sh, day, ctx.settings) if sh else (None, None)
+        out[key] = {"id": sh["id"], "name": sh["name"], "name_en": sh["name_en"], "start": st, "end": en} if sh else None
+    return out
 
 
 def apply_swap(w, actor_name):
@@ -1234,12 +1609,14 @@ def swap_decide(req):
     if not w or w["status"] not in ("pending_admin", "pending_colleague"):
         raise HTTPError(400, "الطلب غير متاح")
     decision = choice(b, "decision", ["approved", "rejected"])
+    note = s(b, "note", decision == "rejected", 300)
     if decision == "approved":
         apply_swap(w, actor(req))
-    db.x("UPDATE swap_requests SET status=?, decided_at=?, decided_by=? WHERE id=?",
-         (decision, db.now_s(), actor(req), w["id"]))
-    db.audit(actor(req), f"swap.{decision}", "swap", w["id"])
-    return {"ok": True}
+    db.x("UPDATE swap_requests SET status=?, admin_note=?, decided_at=?, decided_by=? WHERE id=?",
+         (decision, note, db.now_s(), actor(req), w["id"]))
+    db.audit(actor(req), f"swap.{decision}", "swap", w["id"], {"requester": w["requester_id"], "target": w["target_id"], "date": w["date"]})
+    past = decision == "approved" and w["date"] < business_today().isoformat()
+    return {"ok": True, "retro": payroll.retro_since(w["date"], actor(req), [w["requester_id"], w["target_id"]]) if past else []}
 
 
 # ------------------------------------------------------------- documents
@@ -1249,13 +1626,27 @@ DOC_TYPES = {"iqama": "الإقامة", "national_id": "الهوية الوطن�
 
 @route("GET", "/api/admin/documents", "admin")
 def documents(req):
-    rows = db.q("SELECT d.*, e.name_ar, e.emp_no, e.status emp_status FROM documents d JOIN employees e ON e.id=d.employee_id "
-                "ORDER BY CASE WHEN d.expiry_date IS NULL OR d.expiry_date='' THEN 1 ELSE 0 END, d.expiry_date")
+    rows = latest_documents()
     t = db.today()
     for r in rows:
         r["days_left"] = (labor.d(r["expiry_date"]) - t).days if r["expiry_date"] else None
         r["type_ar"] = DOC_TYPES.get(r["doc_type"], r["doc_type"])
-    return {"documents": rows, "types": DOC_TYPES}
+    have = {}
+    for r in rows:
+        have.setdefault(r["employee_id"], set()).add(r["doc_type"])
+    lacking = [{"employee_id": e["id"], "name_ar": e["name_ar"], "missing": missing_docs(e, have.get(e["id"], ()))}
+               for e in db.q("SELECT id, name_ar, is_saudi FROM employees WHERE status='active' ORDER BY emp_no")]
+    return {"documents": rows, "types": DOC_TYPES, "missing": [x for x in lacking if x["missing"]]}
+
+
+def check_document(dtype, b, has_file):
+    issue, expiry = iso(b, "issue_date"), iso(b, "expiry_date")
+    if dtype in NEEDED_DOCS and not expiry:
+        raise HTTPError(400, f"اكتب تاريخ انتهاء {NEEDED_DOCS[dtype]} عشان ننبهك قبله")
+    if issue and expiry and expiry < issue:
+        raise HTTPError(400, "تاريخ الانتهاء قبل تاريخ الإصدار")
+    if not (has_file or expiry or s(b, "number", max_len=60)):
+        raise HTTPError(400, "اكتب رقم الوثيقة أو تاريخ انتهائها، أو أرفق صورتها")
 
 
 @route("POST", "/api/admin/documents", "admin")
@@ -1263,6 +1654,7 @@ def document_create(req):
     b = req.json()
     e = get_emp(int(num(b, "employee_id", True)))
     dtype = choice(b, "doc_type", list(DOC_TYPES))
+    check_document(dtype, b, b.get("file"))
     stored, orig = save_upload(b.get("file"))
     did = db.x("INSERT INTO documents(employee_id, doc_type, number, issue_date, expiry_date, file_name, file_orig, note, created_at) "
                "VALUES (?,?,?,?,?,?,?,?,?)", (e["id"], dtype, s(b, "number", max_len=60), iso(b, "issue_date"),
@@ -1278,24 +1670,26 @@ def document_update(req):
     doc = db.q1("SELECT * FROM documents WHERE id=?", (did,))
     if not doc:
         raise HTTPError(404, "غير موجود")
+    check_document(choice(b, "doc_type", list(DOC_TYPES), doc["doc_type"]), b, b.get("file") or doc["file_name"])
     stored, orig = save_upload(b.get("file")) if b.get("file") else (doc["file_name"], doc["file_orig"])
     if b.get("file") and doc["file_name"]:
         delete_upload(doc["file_name"])
     db.x("UPDATE documents SET doc_type=?, number=?, issue_date=?, expiry_date=?, file_name=?, file_orig=?, note=? WHERE id=?",
          (choice(b, "doc_type", list(DOC_TYPES), doc["doc_type"]), s(b, "number", max_len=60), iso(b, "issue_date"),
           iso(b, "expiry_date"), stored, orig, s(b, "note", max_len=300), did))
-    db.audit(actor(req), "document.update", "document", did)
+    db.audit(actor(req), "document.update", "document", did, {"employee_id": doc["employee_id"], "type": doc["doc_type"]})
     return {"ok": True}
 
 
 @route("DELETE", "/api/admin/documents/{did}", "admin")
 def document_delete(req):
     did = int(req.params["did"])
-    doc = db.q1("SELECT file_name FROM documents WHERE id=?", (did,))
-    if doc:
-        delete_upload(doc["file_name"])
+    doc = db.q1("SELECT * FROM documents WHERE id=?", (did,))
+    if not doc:
+        raise HTTPError(404, "غير موجود")
+    delete_upload(doc["file_name"])
     db.x("DELETE FROM documents WHERE id=?", (did,))
-    db.audit(actor(req), "document.delete", "document", did)
+    db.audit(actor(req), "document.delete", "document", did, {"employee_id": doc["employee_id"], "type": doc["doc_type"]})
     return {"ok": True}
 
 
@@ -1313,12 +1707,15 @@ def document_file(req):
 def payroll_overview(req):
     cstart, cend = payroll.cycle_for(business_today())
     pstart, pend = payroll.cycle_for(cstart - timedelta(days=1))
-    runs = db.q("SELECT id, cycle_start, cycle_end, pay_date, status, totals, computed_at, approved_at, published_at "
+    runs = db.q("SELECT id, cycle_start, cycle_end, pay_date, status, totals, computed_at, approved_at, published_at, paid_at "
                 "FROM payroll_runs ORDER BY cycle_end DESC")
     for r in runs:
-        r["totals"] = json.loads(r["totals"] or "{}")
+        t = r["totals"] = json.loads(r["totals"] or "{}")
+        # What the month costs the café: the transfer, what was held back for GOSI and advances, and its own GOSI share.
+        t["cost"] = payroll.r2((t.get("net") or 0) + (t.get("gosi_employee") or 0) + (t.get("gosi_employer") or 0) + (t.get("advance") or 0))
     return {"current": {"start": cstart.isoformat(), "end": cend.isoformat()},
-            "previous": {"start": pstart.isoformat(), "end": pend.isoformat()}, "runs": runs}
+            "previous": {"start": pstart.isoformat(), "end": pend.isoformat()}, "runs": runs,
+            "approver_id": (payroll.approver() or {}).get("id")}
 
 
 @route("POST", "/api/admin/payroll/compute", "admin")
@@ -1337,7 +1734,20 @@ def payroll_run(req):
     if not run:
         raise HTTPError(404, "المسير غير موجود")
     run["adjustments"] = db.q("SELECT a.*, e.name_ar FROM pay_adjustments a JOIN employees e ON e.id=a.employee_id "
-                              "WHERE a.cycle_end=? ORDER BY a.id", (run["cycle_end"],))
+                              "WHERE a.cycle_end=? AND a.void IS NULL ORDER BY a.id", (run["cycle_end"],))
+    run["waived"] = db.q("SELECT a.*, e.name_ar FROM pay_adjustments a JOIN employees e ON e.id=a.employee_id "
+                         "WHERE a.cycle_end=? AND a.void='waived' ORDER BY a.id", (run["cycle_end"],))
+    run["checks"] = payroll.checks(run) if run["status"] in ("draft", "submitted") else []
+    run["names"] = {f"admin:{u['username']}": u["name"] or u["username"] for u in db.q("SELECT username, name FROM admins")}
+    back = db.q1("SELECT created_at, note, lines FROM payroll_versions WHERE run_id=? AND status='returned' ORDER BY id DESC LIMIT 1", (run["id"],))
+    run["returned"] = {"at": back["created_at"], "note": back["note"], "net": {x["employee_id"]: x["net"] for x in json.loads(back["lines"])}} if back else None
+    run["finished"] = db.today().isoformat() > run["cycle_end"]
+    prev = db.q1("SELECT id, pay_date, totals FROM payroll_runs WHERE cycle_end < ? AND status IN ('approved','published') ORDER BY cycle_end DESC LIMIT 1", (run["cycle_end"],))
+    run["previous"] = {"pay_date": prev["pay_date"], "net": json.loads(prev["totals"])["net"], "lines": {
+        r["employee_id"]: r["net"] for r in db.q("SELECT employee_id, net FROM payroll_lines WHERE run_id=?", (prev["id"],))}} if prev else None
+    run["versions"] = [{**v, "totals": json.loads(v["totals"] or "{}")} for v in db.q(
+        "SELECT id, status, totals, created_at, created_by FROM payroll_versions WHERE run_id=? AND status<>'returned' ORDER BY id DESC", (run["id"],))]
+    run.pop("rules", None)
     ap = payroll.approver()
     run["approver"] = {"id": ap["id"], "name": payroll.user_name(ap), "active": bool(ap["active"]), "me": ap["id"] == req.user["id"]} if ap else None
     run["changed"] = payroll.changed_since(run) if run["status"] == "submitted" else []
@@ -1348,9 +1758,11 @@ def payroll_run(req):
 def payroll_action(req):
     rid = int(req.params["rid"])
     b, who, u = req.json(), actor(req), req.user
-    fn = {"submit": lambda: payroll.submit_run(rid, who, u),
+    early = b.get("early") is True
+    fn = {"submit": lambda: payroll.submit_run(rid, who, u, early, s(b, "note", max_len=300)),
           "return": lambda: payroll.return_run(rid, who, u, s(b, "note", max_len=500)),
-          "approve": lambda: payroll.approve_run(rid, who, u, s(b, "seen", max_len=30)),
+          "approve": lambda: payroll.approve_run(rid, who, u, s(b, "seen", max_len=30), early),
+          "paid": lambda: payroll.mark_paid(rid, who, u, day=iso(b, "date")), "unpaid": lambda: payroll.mark_paid(rid, who, u, False),
           "publish": lambda: payroll.publish_run(rid, who), "reopen": lambda: payroll.reopen_run(rid, who)}.get(req.params["action"])
     if not fn:
         raise HTTPError(404, "إجراء غير معروف")
@@ -1364,9 +1776,12 @@ def payroll_action(req):
 @route("GET", "/api/admin/payroll/runs/{rid}/export.csv", "admin")
 def payroll_export(req):
     rid = int(req.params["rid"])
-    run = db.q1("SELECT cycle_end FROM payroll_runs WHERE id=?", (rid,))
+    run = db.q1("SELECT cycle_end, status FROM payroll_runs WHERE id=?", (rid,))
     if not run:
         raise HTTPError(404, "غير موجود")
+    if run["status"] not in ("approved", "published"):
+        raise HTTPError(400, "ملف التحويل يطلع بعد اعتماد المسير")
+    db.audit(actor(req), "payroll.export", "payroll_run", rid, {"format": "csv"})
     return Response(payroll.export_csv(rid), content_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=malfa-payroll-{run['cycle_end']}.csv"})
 
@@ -1407,6 +1822,8 @@ def payroll_edit_line(req):
             overrides[field] = {"qty": round(num(o, "qty", True, lo=0, hi=31 if rule["qty"] == "days" else 400), 4)}
         else:
             overrides[field] = {"amount": payroll.r2(num(o, "amount", True, lo=0, hi=1_000_000))}
+        if overrides[field]:
+            overrides[field]["note"] = s(o, "note", max_len=200)
     items = b.get("items")
     if items is not None:
         if not isinstance(items, list) or len(items) > 40 or not all(isinstance(x, dict) for x in items):
@@ -1434,7 +1851,8 @@ def payroll_edit_line(req):
             day = iso(str(key).replace("week:", ""), "date", True)
             ot_items[("week:" if week else "") + day] = None if v is None else int(round(num({"m": v}, "m", True, lo=0, hi=3600 if week else 1440)))
     try:
-        line = payroll.save_line(rid, eid, overrides, items, s(b, "note", max_len=200), actor(req), ot_items, b.get("ot_reset") is True)
+        line = payroll.save_line(rid, eid, overrides, items, s(b, "note", max_len=200), actor(req), ot_items, b.get("ot_reset") is True,
+                                 s(b, "seen", max_len=20))
     except payroll.PayrollError as ex:
         raise HTTPError(400, str(ex)) from None
     return {"ok": True, "line": line}
@@ -1475,13 +1893,16 @@ def pay_adjust(req):
     else:
         ids = [get_emp(int(num(b, "employee_id", True)))["id"]]
     it = read_pay_item(b)
+    # A net that was fixed by hand does not move with a bonus: say whose.
+    fixed = [r["name_ar"] for r in db.q("SELECT o.employee_id, e.name_ar FROM pay_overrides o JOIN employees e ON e.id=o.employee_id "
+                                        "WHERE o.cycle_end=? AND o.field='net'", (cend,)) if r["employee_id"] in ids]
     with db.tx():
         for eid in ids:
             aid = db.conn().execute("INSERT INTO pay_adjustments(employee_id, cycle_end, kind, amount, note, category, created_by, created_at) "
                                     "VALUES (?,?,?,?,?,?,?,?)", (eid, cend, it["kind"], it["amount"], it["note"], it["category"],
                                                                 actor(req), db.now_s())).lastrowid
     db.audit(actor(req), "pay_adjustment.create", "pay_adjustment", aid, {"employee_ids": ids, "kind": it["kind"], "amount": it["amount"], "note": it["note"]})
-    return {"ok": True, "id": aid, "count": len(ids)}
+    return {"ok": True, "id": aid, "count": len(ids), "fixed_net": fixed}
 
 
 @route("DELETE", "/api/admin/pay-adjustments/{aid}", "admin")
@@ -1492,7 +1913,8 @@ def pay_adjust_delete(req):
     run = db.q1("SELECT status FROM payroll_runs WHERE cycle_end=?", (a["cycle_end"],))
     if run and run["status"] != "draft":
         raise HTTPError(400, payroll.locked(run["status"]))
-    db.x("DELETE FROM pay_adjustments WHERE id=?", (a["id"],))
+    with db.tx():
+        payroll.drop_adjustment(a)
     db.audit(actor(req), "pay_adjustment.delete", "pay_adjustment", a["id"],
              {"employee_id": a["employee_id"], "kind": a["kind"], "amount": a["amount"], "note": a["note"]})
     return {"ok": True}
@@ -1505,12 +1927,12 @@ EDITABLE = {"company_name_ar": str, "company_name_en": str, "cycle_start_day": i
             "ot_after_shift_min_minutes": int, "doc_alert_days": int, "contract_alert_days": int, "adms_timezone": int,
             "ramadan_start": str, "ramadan_end": str, "tracking_start": str, "pay_structural_ot": bool, "flexible_rest_day": bool,
             "daily_max_hours": float, "weekly_max_hours": float, "ramadan_daily_hours": float, "ramadan_weekly_hours": float,
-            "annual_leave_basis": str, "adms_lock_ip": bool}
+            "annual_leave_basis": str, "adms_lock_ip": bool, "max_advance_salaries": float}
 LIMITS = {"cycle_start_day": (1, 28), "pay_day": (1, 31), "day_divisor": (28, 31), "std_daily_hours": (4, 12),
           "day_boundary_hour": (0, 8), "grace_late_minutes": (0, 120), "grace_early_minutes": (0, 120),
           "ot_after_shift_min_minutes": (0, 240), "doc_alert_days": (1, 365), "contract_alert_days": (1, 365),
           "adms_timezone": (-12, 14), "daily_max_hours": (6, 12), "weekly_max_hours": (30, 60),
-          "ramadan_daily_hours": (4, 8), "ramadan_weekly_hours": (20, 48)}
+          "ramadan_daily_hours": (4, 8), "ramadan_weekly_hours": (20, 48), "max_advance_salaries": (0.1, 3)}
 
 
 @route("GET", "/api/admin/settings", "admin")
@@ -1524,7 +1946,13 @@ def settings_get(req):
 def settings_put(req):
     owner_only(req)
     b = req.json()
-    changed = {}
+    changed, cur = {}, db.get_settings()
+    # These decide how days fall into cycles and what a day is worth. Once a payroll exists they would rewrite it.
+    if db.q1("SELECT 1 FROM payroll_runs LIMIT 1"):
+        for k, ar in (("cycle_start_day", "يوم بداية الدورة"), ("day_divisor", "قسمة الراتب على الأيام"),
+                      ("std_daily_hours", "ساعات اليوم المعتمدة"), ("day_boundary_hour", "بداية يوم العمل")):
+            if k in b and abs(num(b, k, True) - float(cur[k])) > 1e-9:
+                raise HTTPError(400, f"«{ar}» ما يتغير بعد ما انحسب أول مسير، لأنه يغيّر رواتب محسوبة")
     if "annual_leave_basis" in b:
         choice(b, "annual_leave_basis", ["calendar", "working"])
     for k, typ in EDITABLE.items():
@@ -1543,8 +1971,9 @@ def settings_put(req):
             v = s(b, k, max_len=120) or ""
             if k in ("ramadan_start", "ramadan_end", "tracking_start") and v:
                 v = iso(v, k)
-        db.set_setting(k, v)
-        changed[k] = v
+        if v != cur.get(k):
+            db.set_setting(k, v)
+            changed[k] = v
     if "gosi" in b and isinstance(b["gosi"], dict):
         g = db.get_settings()["gosi"]
         for k in ("legacy_pension", "saned", "hazards", "base_cap"):
@@ -1555,17 +1984,20 @@ def settings_put(req):
             for row in b["gosi"]["new_pension_schedule"]:
                 sched.append([iso(row[0], "since", True), num({"r": row[1]}, "r", True, lo=0, hi=30)])
             g["new_pension_schedule"] = sorted(sched)
-        db.set_setting("gosi", g)
-        changed["gosi"] = g
+        if g != cur["gosi"]:
+            db.set_setting("gosi", g)
+            changed["gosi"] = g
     if "payroll_approver" in b:
         aid = int(num(b, "payroll_approver", default=0)) or None
         if aid and not db.q1("SELECT 1 FROM admins WHERE id=? AND active=1 AND role IN ('owner','admin')", (aid,)):
             raise HTTPError(400, "اللي يوافق على المسير لازم يكون مدير أو مالك وحسابه شغال")
-        db.set_setting("payroll_approver", aid)
-        changed["payroll_approver"] = aid
+        if aid != cur.get("payroll_approver"):
+            db.set_setting("payroll_approver", aid)
+            changed["payroll_approver"] = aid
     changed.update(_mobile_punch_settings(b))
-    db.audit(actor(req), "settings.update", details=changed)
-    return {"ok": True}
+    if changed:
+        db.audit(actor(req), "settings.update", details=changed)
+    return {"ok": True, "changed": list(changed)}
 
 
 def _mobile_punch_settings(b):
@@ -1693,8 +2125,8 @@ def ann_list(req):
 @route("POST", "/api/admin/announcements", "admin")
 def ann_create(req):
     b = req.json()
-    aid = db.x("INSERT INTO announcements(title, body, created_at) VALUES (?,?,?)",
-               (s(b, "title", True, 120), s(b, "body", max_len=2000), db.now_s()))
+    aid = db.x("INSERT INTO announcements(title, body, title_en, body_en, created_at) VALUES (?,?,?,?,?)",
+               (s(b, "title", True, 120), s(b, "body", max_len=2000), s(b, "title_en", max_len=120), s(b, "body_en", max_len=2000), db.now_s()))
     db.audit(actor(req), "announcement.create", "announcement", aid)
     return {"ok": True, "id": aid}
 
@@ -1708,4 +2140,44 @@ def ann_delete(req):
 
 @route("GET", "/api/admin/audit", "admin")
 def audit_list(req):
-    return {"log": db.q("SELECT * FROM audit_log ORDER BY id DESC LIMIT 300")}
+    """The activity log as sentences, newest first; `employee_id` narrows it to one person, `before` pages back."""
+    from . import activity
+    eid = int(num(req.query, "employee_id", default=0)) or None
+    before = int(num(req.query, "before", default=0)) or None
+    return activity.page(eid, before)
+
+
+# ------------------------------------------------------- reports
+@route("GET", "/api/admin/reports/cycle", "admin")
+def report_cycle(req):
+    from . import reports
+    return reports.cycle(iso(req.query, "cycle_end") or business_today().isoformat())
+
+
+@route("GET", "/api/admin/reports/cycle.{ext}", "admin")
+def report_cycle_file(req):
+    from . import reports
+    if req.params["ext"] != "xlsx":
+        raise HTTPError(404, "غير موجود")
+    end = iso(req.query, "cycle_end") or business_today().isoformat()
+    db.audit(actor(req), "report.export", "report", "cycle", {"end": end})
+    return xlsx_file(reports.cycle_xlsx(end), f"ملخص دورة ملفى {end}", "malfa-cycle")
+
+
+@route("GET", "/api/admin/reports/inspection.{ext}", "admin")
+def report_inspection(req):
+    """Attendance, deductions and leave for a period: what a labour inspector asks to see."""
+    from . import reports
+    if req.params["ext"] != "xlsx":
+        raise HTTPError(404, "غير موجود")
+    start, end = iso(req.query, "start", True), iso(req.query, "end", True)
+    if not 0 <= (labor.d(end) - labor.d(start)).days <= 366:
+        raise HTTPError(400, "المدة من يوم إلى سنة")
+    db.audit(actor(req), "report.export", "report", "inspection", {"start": start, "end": end})
+    return xlsx_file(reports.inspection_xlsx(start, end), f"ملف التفتيش ملفى {start} إلى {end}", "malfa-inspection")
+
+
+def xlsx_file(data, name, ascii_name):
+    from urllib.parse import quote
+    return Response(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+        "Content-Disposition": f"attachment; filename={ascii_name}.xlsx; filename*=UTF-8''{quote(name)}.xlsx"})

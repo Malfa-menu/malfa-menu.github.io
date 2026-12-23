@@ -1,4 +1,6 @@
 """HTTP server: web app + API on one port, ZK ADMS listener on a second plain-HTTP port."""
+import functools
+import gzip
 import json
 import mimetypes
 import os
@@ -32,8 +34,8 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(self)",  # location: phone punching only
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                               "font-src 'self' https://fonts.gstatic.com; "
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; "
+                               "font-src 'self'; "
                                "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 }
 
@@ -63,7 +65,8 @@ def bridge_ping(req):
 # Supervisors run the floor (board, schedule, punches, swaps) but never see pay, IBANs, IDs or medical files.
 SUPERVISOR_DENY = [
     ("*", r"/api/admin/(payroll|pay-adjustments|advances|documents|audit|bridge-token|import|admins|leave-adjustments)(/.*)?"),
-    ("*", r"/api/admin/employees/\d+/(eos|settlement|certificate)"),
+    ("*", r"/api/admin/employees/\d+/(eos|settlement|certificate|reset-pin|cancel-change)"),
+    ("*", r"/api/admin/(reports|settlements)(/.*)?"),
     ("*", r"/api/admin/leaves/\d+/(file|decide)"),
     ("*", r"/api/admin/attendance-requests/\d+/file"),
     ("POST", r"/api/admin/(employees|shifts|holidays|announcements|leaves|devices/.*)"),
@@ -217,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, "Not found", "text/plain")
             if path.startswith("/api/"):
                 return self.api(method, path, parts.query)
-            return self.static(path, versioned=parts.query.startswith("v="))
+            return self.static(path, versioned=parts.query.startswith("v=") or path.startswith("/static/shared/fonts/"))
         except HTTPError as e:
             self._send(e.status, json.dumps({"error": e.message}, ensure_ascii=False), "application/json; charset=utf-8")
         except (BrokenPipeError, ConnectionResetError):
@@ -241,6 +244,8 @@ class Handler(BaseHTTPRequestHandler):
         authenticate(req, auth, path)
         try:
             res = fn(req)
+            if auth == "admin" and isinstance(res, dict) and res.get("retro") and req.user["role"] == "supervisor":
+                res["retro"] = []       # what one day is worth tells him the salary
         except (ValueError, KeyError, TypeError) as ex:
             if isinstance(ex, HTTPError):
                 raise
@@ -282,7 +287,17 @@ class Handler(BaseHTTPRequestHandler):
             # Each file's address carries its version, so after an update a phone never mixes old and new files.
             cache = "no-cache"
             data = re.sub(rb'"(/static/[^"?]+\.(?:js|css))"', lambda m: b'"' + m[1] + b"?v=" + file_version(m[1]) + b'"', data)
-        self._send(200, data, ctype, {"Cache-Control": cache})
+        extra = {"Cache-Control": cache}
+        if "charset" in ctype and len(data) > 1400 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            data = gzipped(data)
+            extra.update({"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+        self._send(200, data, ctype, extra)
+
+
+@functools.lru_cache(maxsize=24)
+def gzipped(data):
+    """The scripts are a quarter of a megabyte as written and a quarter of that on the wire: a phone on 4G opens the site at once."""
+    return gzip.compress(data, 6, mtime=0)
 
 
 class AdmsHandler(Handler):
