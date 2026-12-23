@@ -44,7 +44,6 @@ def seed():
     db.x("INSERT INTO devices(sn, name, status, last_seen, last_ip, created_at) VALUES (?,?,?,?,?,?)",
          ("CKPJ221360123", "جهاز المدخل", "approved", db.now_s(), "188.50.12.7", db.now_s()))
 
-    s = db.get_settings()
     shifts = {r["id"]: r for r in db.q("SELECT * FROM shifts")}
     start = payroll.cycle_for(t)[0] - timedelta(days=31)
     db.set_setting("tracking_start", start.isoformat())

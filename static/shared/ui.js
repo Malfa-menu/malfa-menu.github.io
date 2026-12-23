@@ -116,7 +116,7 @@
     const host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
     let box = host.querySelector(":scope > .toasts");
     if (!box) { box = h("div", { id: host === document.body ? "toasts" : null, class: "toasts", "aria-live": "polite" }); host.appendChild(box); }
-    const t = h("div", { class: "toast" + (err ? " err" : ""), role: err ? "alert" : "status", text: msg });
+    const t = h("div", { class: "toast" + (err ? " err" : ""), role: err ? "alert" : "status", text: err && MalfaUI.errText ? MalfaUI.errText(msg) : msg });
     box.appendChild(t);
     setTimeout(() => t.remove(), err ? 6000 : 3200);
   }
@@ -125,7 +125,7 @@
   function modal(title, body, actions, opts) {
     opts = opts || {};
     actions = (actions || []).filter(Boolean);
-    const dlg = h("dialog", { class: opts.wide ? "wide" : "" });
+    const dlg = h("dialog", { class: opts.wide ? "wide" : "", tabindex: "-1" });
     let closed = false;
     const close = () => { if (closed) return; closed = true; dlg.close(); dlg.remove(); };
     const primary = actions.find((a) => (a.kind || "").includes("primary"));
@@ -144,8 +144,14 @@
     lead.addEventListener("click", close);
     const trail = primary ? h("button", { class: "tbtn trail bold", type: "button", text: primary.label }) : h("span", { class: "trail" });
     if (primary) trail.addEventListener("click", runner(primary, trail));
-    dlg.append(h("div", { class: "grabber" }), h("div", { class: "dlg-head" }, lead, h("h2", { text: title }), trail),
-      h("div", { class: "dlg-body" }, errBox, body));
+    const bodyBox = h("div", { class: "dlg-body" }, errBox, body);
+    dlg.append(h("div", { class: "grabber" }), h("div", { class: "dlg-head" }, lead, h("h2", { text: title }), trail), bodyBox);
+    if (primary) {
+      const cta = h("button", { class: "btn primary block", type: "button", text: primary.label });
+      cta.addEventListener("click", runner(primary, cta));
+      dlg.classList.add("has-cta");
+      dlg.appendChild(h("div", { class: "dlg-cta" }, cta));
+    }
     if (rest.length) {
       const foot = h("div", { class: "dlg-foot" });
       for (const a of rest) {
@@ -153,14 +159,37 @@
         b.addEventListener("click", runner(a, b));
         foot.appendChild(b);
       }
-      dlg.appendChild(foot);
+      bodyBox.appendChild(foot);
     }
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
     dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
     document.body.appendChild(dlg);
     dlg.showModal();
+    dlg.focus({ preventScroll: true });   // the sheet itself, not its first button: no stray focus ring, no keyboard popping up
     return { dlg, close };
   }
+
+  // Phones: the keyboard covers the page instead of shrinking it (iPhone), so measure what is really visible
+  // and let the sheets sit above it (see --vvh and --kb in ui.css). Android resizes the page by itself.
+  const TYPING = "input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=button]):not([type=date]):not([type=time]):not([type=datetime-local]), textarea";
+  function fitKeyboard() {
+    const el = document.documentElement, vv = window.visualViewport;
+    if (!vv) return;
+    const covered = el.clientHeight - vv.height;
+    const open = vv.scale < 1.05 && covered > 120 && !!document.activeElement && document.activeElement.matches("input, textarea, select");
+    el.classList.toggle("kb", open);
+    if (open) {
+      el.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+      el.style.setProperty("--kb", `${Math.max(0, Math.round(covered - vv.offsetTop))}px`);
+    } else { el.style.removeProperty("--vvh"); el.style.removeProperty("--kb"); }
+  }
+  if (window.visualViewport) ["resize", "scroll"].forEach((ev) => window.visualViewport.addEventListener(ev, fitKeyboard));
+  document.addEventListener("focusin", (e) => {
+    const typing = e.target.matches && e.target.matches(TYPING);
+    document.documentElement.classList.toggle("typing", !!typing);
+    if (typing && e.target.closest("dialog")) setTimeout(() => { fitKeyboard(); if (document.activeElement === e.target) e.target.scrollIntoView({ block: "center", behavior: "smooth" }); }, 350);
+  });
+  document.addEventListener("focusout", () => { document.documentElement.classList.remove("typing"); setTimeout(fitKeyboard, 60); });
 
   // iOS alert: title, message, two buttons side by side
   function alertBox(title, text, okLabel, opts) {
@@ -257,12 +286,33 @@
     });
     return out;
   }
-  function fileToB64(file) {
+  const MAX_FILE = 6 * 1024 * 1024;   // same limit as the server
+  // Phone photos are often 5–12 MB, and HEIC on iPhone: redraw them as a JPEG the server and any reader can open.
+  function shrinkPhoto(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file), img = new Image();
+      const done = (f) => { URL.revokeObjectURL(url); resolve(f); };
+      img.onerror = () => done(file);
+      img.onload = () => {
+        const k = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = h("canvas", { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
+        const g = c.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob((b) => done(b ? new File([b], file.name.replace(/\.[^.]*$/, "") + ".jpg", { type: "image/jpeg" }) : file), "image/jpeg", 0.86);
+      };
+      img.src = url;
+    });
+  }
+  async function fileToB64(file) {
+    if (!file) return null;
+    const photo = /^image\//.test(file.type) || /\.(heic|heif)$/i.test(file.name);
+    if (photo && (file.size > 1.5 * 1024 * 1024 || !/\.(jpe?g|png|webp)$/i.test(file.name))) file = await shrinkPhoto(file);
+    if (file.size > MAX_FILE) throw new Error("حجم الملف أكبر من 6 ميجا | File is larger than 6 MB");
     return new Promise((resolve, reject) => {
-      if (!file) return resolve(null);
       const r = new FileReader();
       r.onload = () => resolve({ name: file.name, data: String(r.result).split(",")[1] || "" });
-      r.onerror = () => reject(new Error("تعذر قراءة الملف"));
+      r.onerror = () => reject(new Error("تعذر قراءة الملف | Could not read the file"));
       r.readAsDataURL(file);
     });
   }

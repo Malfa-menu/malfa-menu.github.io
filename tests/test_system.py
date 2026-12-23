@@ -1,6 +1,5 @@
 """End-to-end tests: python3 -m unittest discover -s tests -v"""
 import base64
-import json
 import io
 import json
 import os

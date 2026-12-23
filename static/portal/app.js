@@ -33,7 +33,7 @@
     leave_title: ["طلب إجازة", "Request leave"], advance_title: ["طلب سلفة", "Request an advance"],
     type: ["النوع", "Type"], from: ["من", "From"], to: ["إلى", "To"], reason: ["السبب", "Reason"], optional: ["اختياري", "Optional"],
     attach_report: ["إرفاق التقرير الطبي", "Attach the medical report"], attach_file: ["إرفاق ملف", "Attach a file"],
-    sick_hint: ["التقرير الطبي مطلوب للإجازة المرضية. تقدر تصوره بالكاميرا.", "A medical report is required for sick leave. You can take a photo."],
+    sick_hint: ["التقرير الطبي مطلوب للإجازة المرضية. صوّره بالكاميرا، أو اختر الصورة أو ملف PDF من جوالك.", "A medical report is required for sick leave. Take a photo, or choose a photo or PDF from your phone."],
     amount: ["المبلغ", "Amount"], months: ["السداد على", "Repay over"], months_n: ["{0} أشهر", "{0} months"], month_1: ["شهر واحد", "1 month"], month_2: ["شهرين", "2 months"],
     months_11: ["{0} شهر", "{0} months"],
     consent: ["أوافق على حسم الأقساط من راتبي", "Deduct the installments from my salary"],
@@ -68,7 +68,6 @@
     day_details: ["تفاصيل اليوم", "Day details"], punches: ["البصمات", "Punches"], no_punches: ["ما فيه بصمات", "No punches"],
     salary_cert: ["تعريف بالراتب", "Salary certificate"], salary_cert_sub: ["للبنك أو السفارة، جاهز للطباعة", "For a bank or embassy, ready to print"],
     privacy_title: ["خصوصية بياناتك", "Your data and privacy"], privacy_ok: ["فهمت، متابعة", "Got it, continue"],
-    a2hs: ["أضف ملفى للشاشة الرئيسية: اضغط مشاركة ثم \"إضافة إلى الشاشة الرئيسية\"", "Add Malfa to your Home Screen: tap Share, then \"Add to Home Screen\""],
     days_n: ["{0} يوم", "{0} days"], after_leave: ["رصيدك بعدها {0} يوم", "Balance after: {0} days"], over_balance: ["أكثر من رصيدك ({0} يوم)", "More than your balance ({0} days)"],
     end_before: ["تاريخ النهاية قبل البداية", "The end date is before the start date"], hours_left: ["باقي {0}", "{0} to go"],
     mp_title: ["البصمة من الجوال", "Punch from your phone"], mp_in: ["بصمة دخول", "Punch in"], mp_out: ["بصمة خروج", "Punch out"],
@@ -287,17 +286,6 @@
   }
 
   // ----------------------------------------------------------------- home
-  function a2hsHint() {
-    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-    const standalone = window.navigator.standalone || window.matchMedia("(display-mode: standalone)").matches;
-    let seen = false;
-    try { seen = localStorage.getItem("mhr_a2hs") === "1"; } catch (e) { seen = true; }
-    if (!ios || standalone || seen) return null;
-    const box = h("div", { class: "a2hs" }, icon("share"), h("span", { text: t("a2hs") }),
-      h("button", { class: "btn sm ghost x", type: "button", "aria-label": t("close"), text: "×", onclick: () => { try { localStorage.setItem("mhr_a2hs", "1"); } catch (e) { /* private mode */ } box.remove(); } }));
-    return box;
-  }
-
   async function pHome() {
     const d = await api("GET", "/api/portal/home");
     S.balance = d.leave.balance;
@@ -362,7 +350,7 @@
       sec(t("leave_balance")),
       h("div", { class: "list" }, row({ onclick: leaveForm, cls: "with-tile" }, tile("leaf", "var(--green)"),
         main(`${n(Math.floor(d.leave.balance * 2) / 2)} ${t("days")}`, t("balance_note")), h("span", { class: "val", text: t("new_leave") }), chev())),
-      docs, ann, a2hsHint());
+      docs, ann);
   }
 
   // Once, until dismissed: how to keep the site as an app icon. Hidden when already opened from the icon.
@@ -609,7 +597,6 @@
     const typeSel = select("leave_type", opts, "annual");
     const note = h("p", { class: "group-note" });
     const fp = U.filePicker(t("attach_report"));
-    fp.input.setAttribute("capture", "environment");
     const today = U.isoToday();
     const from = input("start_date", today, { type: "date" });
     const to = input("end_date", today, { type: "date" });

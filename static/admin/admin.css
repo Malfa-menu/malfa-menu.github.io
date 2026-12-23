@@ -1,7 +1,7 @@
 /* HR dashboard — iPad-style split view */
-.shell { display: grid; grid-template-columns: 272px 1fr; min-height: 100vh; }
+.shell { display: grid; grid-template-columns: 272px minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; }
 /* The sidebar is the brand surface: charcoal, the white wordmark, Salwa Palace in cyan at the foot. */
-.side { background: var(--charcoal); color: #fff; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh;
+.side { background: var(--charcoal); color: #fff; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; height: 100dvh;
   padding: 22px 12px 12px; overflow: hidden; isolation: isolate; }
 @media (prefers-color-scheme: dark) { .side { background: #202020; border-inline-end: .5px solid var(--sep); } }
 .side > .salwa { position: absolute; inset-inline: -8px; bottom: 54px; color: var(--cyan); opacity: .2; z-index: -1; }

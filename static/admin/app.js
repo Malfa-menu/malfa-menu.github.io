@@ -3,6 +3,8 @@
   "use strict";
   const U = window.MalfaUI;
   const { h, api, toast, modal, field, input, select, formData, money, n, date, dayShort, time, hm, clear, icon, tile, chev, waLink, cardify } = U;
+  U.errText = (m) => String(m).split(" | ")[0];   // some messages also carry English, for the employee site
+  const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast("تم النسخ"); } catch (e) { await U.promptBox("انسخ النص", "المتصفح ما سمح بالنسخ التلقائي", text); } };
   const dt = (ts) => (ts ? `${date(ts.slice(0, 10))} ${time(ts)}` : "—");
 
   const WD = { 0: "الاثنين", 1: "الثلاثاء", 2: "الأربعاء", 3: "الخميس", 4: "الجمعة", 5: "السبت", 6: "الأحد" };
@@ -32,7 +34,6 @@
   }
   function leaveName(t) { return (S.meta && S.meta.leave_types[t] && S.meta.leave_types[t].ar) || t; }
   function sar(v, sign) { return h("span", { class: "num" }, (sign || "") + money(v)); }
-  function empName(id) { const e = (S.emps || []).find((x) => x.id === id); return e ? e.name_ar : "#" + id; }
 
   async function meta() {
     if (!S.meta) S.meta = await api("GET", "/api/admin/settings");
@@ -172,7 +173,6 @@
     }
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden && S.me && (location.hash || "#/") === "#/") route(); });
-  function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
   // -------------------------------------------------------------- login
   function loginBox(title, sub, form) {
@@ -289,7 +289,6 @@
     // Online, the employee site lives at this same address; on the office PC it is the temporary tunnel link.
     if (!local) pl = { url: location.origin, fixed: true };
     if (!pl || !pl.url) return null;
-    const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast("تم النسخ"); } catch (e) { toast(text); } };
     const msg = `موقع موظفي ملفى: ${pl.url}\nادخل برقمك الوظيفي والرمز.`;
     return h("section", { class: "panel", style: { marginBottom: "16px" } },
       h("div", { class: "panel-head" }, h("h2", { text: "رابط موقع الموظفين" })),
@@ -551,7 +550,7 @@
         h("small", null, "رقم الموظف ", h("span", { class: "copy", text: e.emp_no }), " والرمز المؤقت ", h("span", { class: "copy", style: { letterSpacing: ".15em" }, text: r.pin })),
         h("div", { class: "btn-row", style: { marginTop: "6px" } },
           wa ? h("a", { class: "btn sm primary", href: wa, target: "_blank", rel: "noopener", text: "إرسال بالواتساب" }) : h("span", { class: "small muted", text: "أضف جواله عشان ترسلها واتساب" }),
-          h("button", { class: "btn sm", text: "نسخ الرسالة", onclick: async () => { await navigator.clipboard.writeText(pinMessage(e.name_ar, e.emp_no, r.pin)); toast("تم النسخ"); } }))),
+          h("button", { class: "btn sm", text: "نسخ الرسالة", onclick: () => copy(pinMessage(e.name_ar, e.emp_no, r.pin)) }))),
       step("2. أضفه في جهاز البصمة",
         h("small", { text: !e.device_pin ? "حدد رقم البصمة في بياناته أولًا." : r.devices && r.devices.length
           ? `يُضاف برقم البصمة ${e.device_pin} واسمه.` : `ما فيه جهاز مربوط بالنظام. أضفه في الجهاز يدويًا برقم ${e.device_pin}.` }), devBtns),
@@ -1836,7 +1835,7 @@
           h("p", { class: "small muted", text: "للأجهزة القديمة اللي ما فيها Cloud Server. برنامج صغير يشتغل على أي كمبيوتر في المقهى على نفس الشبكة، يقرأ البصمات من الجهاز ويرسلها للنظام كل 5 دقائق." }),
           d.bridge_token ? h("p", { class: "small" }, "رمز الجسر: ", tokenEl, " ",
             h("button", { class: "btn sm ghost", text: "إظهار", onclick: (ev) => { shown = !shown; tokenEl.textContent = shown ? d.bridge_token : "••••••••••••"; ev.currentTarget.textContent = shown ? "إخفاء" : "إظهار"; } }),
-            h("button", { class: "btn sm ghost", text: "نسخ", onclick: async () => { await navigator.clipboard.writeText(d.bridge_token); toast("تم النسخ"); } }),
+            h("button", { class: "btn sm ghost", text: "نسخ", onclick: () => copy(d.bridge_token) }),
             h("button", { class: "btn sm ghost", text: "رمز جديد", onclick: async () => {
               if (!await U.confirmBox("رمز جديد", "الجسر الحالي بيتوقف لين تحط الرمز الجديد في bridge.ini", "إصدار رمز جديد")) return;
               await api("POST", "/api/admin/bridge-token/rotate"); route();
