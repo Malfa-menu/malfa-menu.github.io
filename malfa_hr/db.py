@@ -227,6 +227,7 @@ def audit(actor, action, entity=None, entity_id=None, details=None):
 
 # ---------------------------------------------------------------- settings
 DEFAULT_SETTINGS = {
+    "payroll_approver": None,       # dashboard user whose approval the payroll needs; None = one-step approval
     "company_name_ar": "شركة ملفى الضيافة للقهوة المختصة",
     "company_name_en": "Malfa Coffee House",
     "cycle_start_day": 21,          # attendance cycle: 21st of previous month to the 20th
@@ -303,6 +304,13 @@ MIGRATIONS = [
     ("device_commands", "attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("employees", "mobile_punch", "INTEGER NOT NULL DEFAULT 1"),
     ("employees", "attendance_exempt", "INTEGER NOT NULL DEFAULT 0"),
+    ("payroll_runs", "submitted_by", "INTEGER"),
+    ("payroll_runs", "submitted_by_name", "TEXT"),
+    ("payroll_runs", "submitted_at", "TEXT"),
+    ("payroll_runs", "approved_by_name", "TEXT"),
+    ("payroll_runs", "return_note", "TEXT"),
+    ("payroll_runs", "returned_by_name", "TEXT"),
+    ("payroll_runs", "returned_at", "TEXT"),
 ]
 
 

@@ -911,3 +911,104 @@ class TAPayrollEdits(Base):
         self.assertEqual((st, d["line"]["net"]), (200, net))
         for k in ("edits", "system_net", "warnings"):
             self.assertNotIn(k, d["line"])
+
+
+class TBApprovals(Base):
+    """One prepares the payroll, another approves it; any manager decides the other requests."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+    CE = "2026-07-20"
+
+    def test_two_steps(self):
+        db.set_setting("tracking_start", "2026-01-01")
+        O = self.admin
+        base = f"http://127.0.0.1:{self.port}"
+        # the second user signs in with a password the owner issued from the dashboard
+        st, d = O.call("POST", "/api/admin/admins", {"username": "ops.lead", "name": "مدير التشغيل", "role": "admin"})
+        self.assertEqual(st, 200, d)
+        m_id = db.q1("SELECT id FROM admins WHERE username='ops.lead'")["id"]
+        st, d = O.call("POST", f"/api/admin/admins/{m_id}/reset-password")
+        M = Client(base)
+        self.assertEqual(M.call("POST", "/api/admin/login", {"username": "ops.lead", "password": d["password"]})[0], 200)
+        self.assertEqual(M.call("POST", "/api/admin/password", {"current": d["password"], "new": "New-Pass-12345"})[0], 200)
+        self.assertEqual(M.call("POST", f"/api/admin/admins/{m_id}/reset-password")[0], 403)
+        self.assertEqual(M.call("PUT", "/api/admin/settings", {"payroll_approver": 0})[0], 403)
+
+        e = mk_emp("7960", "7960")
+        punches = []
+        for day in labor.daterange("2026-06-21", self.CE):
+            if day.weekday() != 4:
+                punches += [{"pin": "7960", "ts": f"{day} 08:29:00"}, {"pin": "7960", "ts": f"{day} 16:01:00"}]
+        adms.ingest_punches(punches, "import", actor="test")
+        rid = O.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})[1]["id"]
+        act = lambda c, a, **b: c.call("POST", f"/api/admin/payroll/runs/{rid}/{a}", b)
+        run = lambda c=O: c.call("GET", f"/api/admin/payroll/runs/{rid}")[1]
+
+        self.assertEqual(act(O, "submit")[0], 400)                      # nobody chosen yet
+        self.assertEqual(O.call("PUT", "/api/admin/settings", {"payroll_approver": 99999})[0], 400)
+        self.assertEqual(O.call("PUT", "/api/admin/settings", {"payroll_approver": m_id})[0], 200)
+        self.assertEqual(O.call("POST", f"/api/admin/admins/{m_id}/toggle")[0], 400)   # the approver cannot be switched off
+        self.assertEqual(act(O, "approve")[0], 400)                     # not his to approve
+        self.assertEqual(act(M, "approve")[0], 400)                     # not submitted yet
+        self.assertEqual(act(M, "submit")[0], 400)                      # the approver does not submit
+        self.assertEqual(M.call("GET", "/api/admin/dashboard")[1]["pending"]["payroll"], [])
+
+        self.assertEqual(act(O, "submit")[0], 200)
+        r = run(M)
+        self.assertEqual((r["status"], r["approver"]["me"], run()["approver"]["me"], r["changed"]), ("submitted", True, False, []))
+        self.assertEqual(M.call("GET", "/api/admin/dashboard")[1]["pending"]["payroll"], [{"id": rid, "kind": "approve"}])
+        # locked for both while it waits
+        for c in (O, M):
+            self.assertEqual(c.call("PUT", f"/api/admin/payroll/runs/{rid}/lines/{e['id']}", {"overrides": {"late": {"amount": 5}}})[0], 400)
+        self.assertEqual(O.call("POST", "/api/admin/pay-adjustments", {"cycle_end": self.CE, "employee_id": e["id"], "kind": "addition", "amount": 5, "note": "x"})[0], 400)
+
+        # returned with a note, fixed, submitted again
+        self.assertEqual(act(M, "return")[0], 400)
+        self.assertEqual(act(M, "return", note="أضف مكافأة موظف الشهر")[0], 200)
+        self.assertEqual((run()["status"], run()["return_note"], run()["returned_by_name"]), ("draft", "أضف مكافأة موظف الشهر", "مدير التشغيل"))
+        self.assertEqual(O.call("GET", "/api/admin/dashboard")[1]["pending"]["payroll"], [{"id": rid, "kind": "returned"}])
+        O.call("PUT", f"/api/admin/payroll/runs/{rid}/lines/{e['id']}", {"items": [{"kind": "addition", "amount": 300, "note": "موظف الشهر"}]})
+        self.assertEqual(act(O, "submit")[0], 200)
+        self.assertIsNone(run()["return_note"])
+        # taken back by whoever prepared it, no note needed
+        self.assertEqual(act(O, "return")[0], 200)
+        self.assertEqual(act(O, "submit")[0], 200)
+
+        # attendance changed while it waited: never approved on figures he did not see
+        seen = run(M)["computed_at"]
+        db.x("UPDATE punches SET deleted=1 WHERE pin='7960' AND ts LIKE '2026-07-08%'")
+        self.assertEqual(run(M)["changed"], [e["name_ar"]])
+        st, d = act(M, "approve", seen=seen)
+        self.assertEqual(st, 400)
+        self.assertIn(e["name_ar"], d["error"])
+        self.assertEqual(run()["status"], "submitted")
+        self.assertEqual(M.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})[0], 200)
+        self.assertEqual(act(M, "approve", seen="2020-01-01 00:00:00")[0], 400)
+        r = run(M)
+        self.assertEqual((r["changed"], r["status"]), ([], "submitted"))
+        self.assertEqual(act(M, "approve", seen=r["computed_at"])[0], 200)
+        r = run()
+        self.assertEqual((r["status"], r["submitted_by_name"] != "", r["approved_by_name"]), ("approved", True, "مدير التشغيل"))
+        with O.op.open(f"{base}/api/admin/payroll/runs/{rid}/export.docx") as res:
+            self.assertIn("وافق عليه: مدير التشغيل", zipfile.ZipFile(io.BytesIO(res.read())).read("word/document.xml").decode())
+
+        # a correction after approval goes to the next payroll; reopening takes it back into this one, never both
+        db.x("UPDATE punches SET deleted=0 WHERE pin='7960' AND ts LIKE '2026-07-08%'")
+        payroll.retro_check(e["id"], "2026-07-08", "t")
+        self.assertEqual(db.q1("SELECT COUNT(*) n FROM pay_adjustments WHERE employee_id=? AND retro_for=?", (e["id"], self.CE))["n"], 1)
+        self.assertEqual(act(O, "reopen")[0], 200)
+        self.assertEqual(db.q1("SELECT COUNT(*) n FROM pay_adjustments WHERE employee_id=? AND retro_for=?", (e["id"], self.CE))["n"], 0)
+        self.assertEqual((run()["status"], run()["submitted_at"]), ("draft", None))
+        self.assertEqual(act(M, "approve")[0], 400)                     # needs to go through both steps again
+
+        # leave requests: any manager decides, and his name shows
+        lid = db.x("INSERT INTO leave_requests(employee_id, leave_type, start_date, end_date, days, status, created_at) VALUES (?,?,?,?,?,?,?)",
+                   (e["id"], "unpaid", "2026-12-01", "2026-12-02", 2, "pending", db.now_s()))
+        self.assertEqual(M.call("POST", f"/api/admin/leaves/{lid}/decide", {"decision": "approved"})[0], 200)
+        lv = next(x for x in O.call("GET", "/api/admin/leaves?status=all")[1]["leaves"] if x["id"] == lid)
+        self.assertEqual(lv["decided_by_name"], "مدير التشغيل")
+
+        # no approver: one step, as before
+        O.call("PUT", "/api/admin/settings", {"payroll_approver": 0})
+        O.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual(act(O, "approve")[0], 200)

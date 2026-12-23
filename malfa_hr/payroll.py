@@ -413,6 +413,21 @@ def _compute_into(rid, cstart, cend, settings):
     return lines
 
 
+def locked(status):
+    return ("المسير مرفوع للموافقة. اسحبه أولًا عشان تعدل عليه" if status == "submitted"
+            else "المسير معتمد. أعد فتحه أولًا عشان تعدل عليه")
+
+
+def approver():
+    """The dashboard user whose approval the payroll needs, or None when one step is enough."""
+    aid = db.get_settings().get("payroll_approver")
+    return db.q1("SELECT id, username, name, active, role FROM admins WHERE id=?", (aid,)) if aid else None
+
+
+def user_name(u):
+    return (u.get("name") or u.get("username") or "") if u else ""
+
+
 def compute_run(cycle_end, actor):
     s = db.get_settings()
     cstart, cend = cycle_by_end(cycle_end, s["cycle_start_day"])
@@ -420,8 +435,8 @@ def compute_run(cycle_end, actor):
         db.conn().execute("INSERT OR IGNORE INTO payroll_runs(cycle_start, cycle_end, pay_date, status, created_by, created_at) "
                           "VALUES (?,?,?,?,?,?)", (cstart.isoformat(), cend.isoformat(), pay_date_for(cend, s), "draft", actor, db.now_s()))
         run = dict(db.conn().execute("SELECT * FROM payroll_runs WHERE cycle_end=?", (cend.isoformat(),)).fetchone())
-        if run["status"] != "draft":
-            raise PayrollError("مسير هذه الدورة معتمد. أعد فتحه أولًا لإعادة الحساب.")
+        if run["status"] not in ("draft", "submitted"):
+            raise PayrollError(locked(run["status"]))
         _compute_into(run["id"], cstart, cend, s)
     db.audit(actor, "payroll.compute", "payroll_run", run["id"], {"cycle_end": cend.isoformat()})
     return run["id"]
@@ -436,7 +451,7 @@ def save_line(rid, employee_id, overrides, items, note, actor):
         if not run:
             raise PayrollError("المسير غير موجود")
         if run["status"] != "draft":
-            raise PayrollError("المسير معتمد. أعد فتحه أولًا عشان تعدل عليه")
+            raise PayrollError(locked(run["status"]))
         if not db.conn().execute("SELECT 1 FROM payroll_lines WHERE run_id=? AND employee_id=?", (rid, employee_id)).fetchone():
             raise PayrollError("الموظف مو موجود في هذا المسير")
         cend = run["cycle_end"]
@@ -490,13 +505,83 @@ def get_run(rid):
     return run
 
 
-def approve_run(rid, actor):
-    """Recomputes with the latest data, then locks the run and records advance installments."""
+MONEY_KEYS = ("earned", "ot_pay", "absent_deduction", "late_deduction", "unpaid_leave_deduction", "sick_deduction",
+              "advance_deduction", "additions_total", "deductions_total", "gosi_employee", "gosi_employer", "net")
+
+
+def changed_since(run):
+    """Names of the employees whose pay would come out different now (attendance, leave or salary changed since)."""
+    now = {x["employee_id"]: x for x in _lines(employees_in_cycle(labor.d(run["cycle_start"]), labor.d(run["cycle_end"])),
+                                              labor.d(run["cycle_start"]), labor.d(run["cycle_end"]), db.get_settings(), run_id=run["id"])}
+    old = {}
+    for r in db.q("SELECT data FROM payroll_lines WHERE run_id=? ORDER BY id", (run["id"],)):
+        ln = json.loads(r["data"])
+        old[ln["employee_id"]] = ln
+    return [(now.get(i) or old[i])["name_ar"] for i in sorted(set(now) | set(old))
+            if i not in now or i not in old or any(abs((now[i].get(k) or 0) - (old[i].get(k) or 0)) >= 0.005 for k in MONEY_KEYS)]
+
+
+def _run_in_tx(rid):
+    run = db.conn().execute("SELECT * FROM payroll_runs WHERE id=?", (rid,)).fetchone()
+    if not run:
+        raise PayrollError("المسير غير موجود")
+    return dict(run)
+
+
+def submit_run(rid, actor, user):
+    """Hand the run to its approver. The figures are recomputed once more, then locked as he will see them."""
+    with LOCK, db.tx():
+        run = _run_in_tx(rid)
+        ap = approver()
+        if not ap:
+            raise PayrollError("ما فيه أحد محدد للموافقة على المسير. حدده من الإعدادات، أو اعتمده مباشرة")
+        if not ap["active"]:
+            raise PayrollError(f"حساب {user_name(ap)} موقوف. غيّر اللي يوافق على المسير من الإعدادات")
+        if ap["id"] == user["id"]:
+            raise PayrollError("أنت اللي توافق على المسير، فلازم يرفعه شخص ثاني")
+        if run["status"] != "draft":
+            raise PayrollError("المسير مرفوع أو معتمد مسبقًا")
+        _compute_into(rid, labor.d(run["cycle_start"]), labor.d(run["cycle_end"]), db.get_settings())
+        db.conn().execute("UPDATE payroll_runs SET status='submitted', submitted_by=?, submitted_by_name=?, submitted_at=?, "
+                          "return_note=NULL, returned_by_name=NULL, returned_at=NULL WHERE id=?", (user["id"], user_name(user), db.now_s(), rid))
+    db.audit(actor, "payroll.submit", "payroll_run", rid, {"to": ap["username"]})
+
+
+def return_run(rid, actor, user, note=None):
+    """Back to draft: the approver returns it with a note, or whoever prepared it takes it back."""
+    with LOCK, db.tx():
+        run = _run_in_tx(rid)
+        if run["status"] != "submitted":
+            raise PayrollError("المسير مو مرفوع للموافقة")
+        ap = approver()
+        returning = bool(ap and ap["id"] == user["id"])
+        if returning and not note:
+            raise PayrollError("اكتب وش المطلوب تعديله")
+        db.conn().execute("UPDATE payroll_runs SET status='draft', submitted_by=NULL, submitted_by_name=NULL, submitted_at=NULL, "
+                          "return_note=?, returned_by_name=?, returned_at=? WHERE id=?",
+                          (note, user_name(user), db.now_s(), rid) if returning else (None, None, None, rid))
+    db.audit(actor, "payroll.return" if returning else "payroll.withdraw", "payroll_run", rid, {"note": note} if returning else None)
+
+
+def approve_run(rid, actor, user=None, seen=None):
+    """Locks the run and records advance installments. With an approver set, only he approves, only after it was
+    submitted, and only the figures he was looking at (`seen` is the run's computed_at on his screen)."""
     s = db.get_settings()
     with LOCK, db.tx():
-        run = db.conn().execute("SELECT * FROM payroll_runs WHERE id=?", (rid,)).fetchone()
-        if not run or run["status"] != "draft":
-            raise PayrollError("المسير غير موجود أو معتمد مسبقًا")
+        run = _run_in_tx(rid)
+        ap = approver()
+        if run["status"] not in ("draft", "submitted"):
+            raise PayrollError("المسير معتمد مسبقًا")
+        if ap:
+            if not user or user["id"] != ap["id"]:
+                raise PayrollError(f"المسير يوافق عليه {user_name(ap)}")
+            if run["status"] != "submitted":
+                raise PayrollError("المسير لازم يرتفع لك أولًا")
+        if run["status"] == "submitted":
+            names = changed_since(run)
+            if names or (seen and seen != run["computed_at"]):
+                raise PayrollError("تغيرت أرقام المسير بعد ما ارتفع" + (f" ({'، '.join(names[:5])})" if names else "")
+                                   + ". حدّث الأرقام وراجعها قبل الموافقة")
         lines = _compute_into(rid, labor.d(run["cycle_start"]), labor.d(run["cycle_end"]), s)
         for line in lines:
             for a in line["advances"]:
@@ -504,7 +589,8 @@ def approve_run(rid, actor):
                                   (a["advance_id"], rid, a["amount"]))
                 if a["balance_after"] <= 0:
                     db.conn().execute("UPDATE advances SET status='paid_off' WHERE id=?", (a["advance_id"],))
-        cur = db.conn().execute("UPDATE payroll_runs SET status='approved', approved_at=? WHERE id=? AND status='draft'", (db.now_s(), rid))
+        cur = db.conn().execute("UPDATE payroll_runs SET status='approved', approved_at=?, approved_by_name=?, return_note=NULL, "
+                                "returned_by_name=NULL, returned_at=NULL WHERE id=? AND status=?", (db.now_s(), user_name(user), rid, run["status"]))
         if cur.rowcount != 1:
             raise PayrollError("تغيرت حالة المسير، حدّث الصفحة")
     db.audit(actor, "payroll.approve", "payroll_run", rid)
@@ -521,20 +607,27 @@ def publish_run(rid, actor):
 
 def reopen_run(rid, actor):
     with LOCK, db.tx():
-        run = db.conn().execute("SELECT * FROM payroll_runs WHERE id=?", (rid,)).fetchone()
-        if not run or run["status"] == "draft":
+        run = _run_in_tx(rid)
+        if run["status"] in ("draft", "submitted"):
             raise PayrollError("المسير مفتوح أصلًا")
+        # Later corrections to this cycle went to the next payroll as settlements. Reopened, this run counts them itself.
+        for a in db.q("SELECT a.id, r.status FROM pay_adjustments a LEFT JOIN payroll_runs r ON r.cycle_end=a.cycle_end WHERE a.retro_for=?",
+                      (run["cycle_end"],)):
+            if a["status"] not in (None, "draft"):
+                raise PayrollError("فيه تسوية لهذه الدورة داخل مسير بعدها مرفوع أو معتمد. افتح المسير الأحدث أولًا")
+            db.conn().execute("DELETE FROM pay_adjustments WHERE id=?", (a["id"],))
         ids = [r["advance_id"] for r in db.conn().execute("SELECT advance_id FROM advance_deductions WHERE run_id=?", (rid,)).fetchall()]
         db.conn().execute("DELETE FROM advance_deductions WHERE run_id=?", (rid,))
         for aid in ids:
             db.conn().execute("UPDATE advances SET status='approved' WHERE id=? AND status='paid_off'", (aid,))
-        db.conn().execute("UPDATE payroll_runs SET status='draft', approved_at=NULL, published_at=NULL WHERE id=?", (rid,))
+        db.conn().execute("UPDATE payroll_runs SET status='draft', approved_at=NULL, approved_by_name=NULL, published_at=NULL, "
+                          "submitted_by=NULL, submitted_by_name=NULL, submitted_at=NULL WHERE id=?", (rid,))
     db.audit(actor, "payroll.reopen", "payroll_run", rid)
 
 
 def closed_run_for(day):
     """The approved/published run whose cycle contains this day, if any."""
-    return db.q1("SELECT * FROM payroll_runs WHERE cycle_start <= ? AND cycle_end >= ? AND status <> 'draft'", (str(day), str(day)))
+    return db.q1("SELECT * FROM payroll_runs WHERE cycle_start <= ? AND cycle_end >= ? AND status IN ('approved','published')", (str(day), str(day)))
 
 
 def open_cycle_end_after(cend):

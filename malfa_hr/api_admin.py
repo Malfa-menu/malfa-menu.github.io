@@ -19,6 +19,14 @@ def actor(req):
     return f"admin:{req.user['username']}"
 
 
+def with_deciders(rows):
+    """Add the name of the dashboard user who decided each request."""
+    names = {f"admin:{u['username']}": u["name"] or u["username"] for u in db.q("SELECT username, name FROM admins")}
+    for r in rows:
+        r["decided_by_name"] = names.get(r.get("decided_by"), "") if r.get("decided_by") else None
+    return rows
+
+
 SENSITIVE = ("basic", "housing", "transport", "other_allowance", "iban", "bank", "id_number", "gosi_system",
              "leave_opening", "notes", "is_muslim")
 
@@ -197,10 +205,29 @@ def admins_toggle(req):
     aid = int(req.params["aid"])
     if aid == req.user["id"]:
         raise HTTPError(400, "ما تقدر توقف حسابك")
+    if db.get_settings().get("payroll_approver") == aid and db.q1("SELECT active FROM admins WHERE id=?", (aid,))["active"]:
+        raise HTTPError(400, "هذا اللي يوافق على المسير. اختر شخص ثاني للموافقة أولًا، وبعدها أوقف حسابه")
     db.x("UPDATE admins SET active = 1 - active WHERE id=?", (aid,))
     security.end_all_sessions("admin", aid)
     db.audit(actor(req), "admin.toggle", "admin", aid)
     return {"ok": True}
+
+
+@route("POST", "/api/admin/admins/{aid}/reset-password", "admin")
+def admins_reset_password(req):
+    """A new temporary password for another dashboard user, shown once; he must change it when he signs in."""
+    owner_only(req)
+    aid = int(req.params["aid"])
+    u = db.q1("SELECT * FROM admins WHERE id=?", (aid,))
+    if not u:
+        raise HTTPError(404, "المستخدم غير موجود")
+    if aid == req.user["id"]:
+        raise HTTPError(400, "غيّر كلمة مرورك من زر تغيير كلمة مروري")
+    pw = security.random_password()
+    db.x("UPDATE admins SET pass_hash=?, must_change=1 WHERE id=?", (security.hash_secret(pw), aid))
+    security.end_all_sessions("admin", aid)
+    db.audit(actor(req), "admin.reset_password", "admin", aid)
+    return {"ok": True, "username": u["username"], "password": pw}
 
 
 # ------------------------------------------------------------- dashboard
@@ -305,6 +332,13 @@ def dashboard(req):
         "swaps": db.q1("SELECT COUNT(*) n FROM swap_requests WHERE status='pending_admin'")["n"],
         "corrections": db.q1("SELECT COUNT(*) n FROM attendance_requests WHERE status='pending'")["n"],
     }
+    if not is_supervisor(req):
+        ap = payroll.approver()
+        if ap and ap["id"] == req.user["id"]:
+            pend["payroll"] = [{"id": r["id"], "kind": "approve"} for r in db.q("SELECT id FROM payroll_runs WHERE status='submitted'")]
+        else:
+            pend["payroll"] = [{"id": r["id"], "kind": "returned"} for r in db.q(
+                "SELECT id FROM payroll_runs WHERE status='draft' AND return_note IS NOT NULL")]
     st = db.get_settings()
     return {"date": bday.isoformat(), "now": db.now_s(), "board": board, "counts": counts, "pending": pend,
             "alerts": alerts()[:12], "cycle": {"start": cstart.isoformat(), "end": cend.isoformat(),
@@ -546,7 +580,7 @@ def settlement(e, end, reason, notice_pay=0.0):
     end_d = labor.d(end)
     cstart, cend = payroll.cycle_for(end_d, st["cycle_start_day"])
     emp = dict(e, end_date=end_d.isoformat())
-    run = db.q1("SELECT * FROM payroll_runs WHERE cycle_end=? AND status<>'draft'", (cend.isoformat(),))
+    run = db.q1("SELECT * FROM payroll_runs WHERE cycle_end=? AND status IN ('approved','published')", (cend.isoformat(),))
     att = attendance.compute([emp], cstart - timedelta(days=6), cend)[emp["id"]]
     line = payroll.compute_line(emp, cstart, cend, att[6:], st, prior_days=att[:6], final=True,
                                 run_id=run["id"] if run else None)
@@ -816,7 +850,7 @@ def attendance_requests(req):
     rows = db.q("SELECT r.*, e.name_ar, e.emp_no, e.phone FROM attendance_requests r JOIN employees e ON e.id=r.employee_id "
                 + ("" if status == "all" else "WHERE r.status=? ") + "ORDER BY r.created_at DESC LIMIT 200",
                 () if status == "all" else (status,))
-    return {"requests": rows}
+    return {"requests": with_deciders(rows)}
 
 
 def correction_ts(day, hhmm_, boundary):
@@ -1027,7 +1061,7 @@ def leaves(req):
         r["type_ar"] = labor.LEAVE_TYPES.get(r["leave_type"], {}).get("ar", r["leave_type"])
         if r["leave_type"] == "annual":
             r["balance"] = leave_balance(get_emp(r["employee_id"]))["balance"]
-    return {"leaves": rows, "types": labor.LEAVE_TYPES}
+    return {"leaves": with_deciders(rows), "types": labor.LEAVE_TYPES}
 
 
 @route("POST", "/api/admin/leaves", "admin")
@@ -1109,7 +1143,7 @@ def advances(req):
         a["outstanding"] = labor.round2(sum(payroll.advance_balance(x) for x in db.q(
             "SELECT * FROM advances WHERE employee_id=? AND status='approved'", (a["employee_id"],))))
     cstart, cend = payroll.cycle_for(business_today())
-    return {"advances": rows, "next_cycle_end": cend.isoformat()}
+    return {"advances": with_deciders(rows), "next_cycle_end": cend.isoformat()}
 
 
 @route("POST", "/api/admin/advances", "admin")
@@ -1159,7 +1193,7 @@ def swaps(req):
     rows = db.q("SELECT w.*, a.name_ar requester, b.name_ar target FROM swap_requests w "
                 "JOIN employees a ON a.id=w.requester_id JOIN employees b ON b.id=w.target_id "
                 "ORDER BY w.created_at DESC LIMIT 200")
-    return {"swaps": rows}
+    return {"swaps": with_deciders(rows)}
 
 
 def apply_swap(w, actor_name):
@@ -1287,17 +1321,24 @@ def payroll_run(req):
         raise HTTPError(404, "المسير غير موجود")
     run["adjustments"] = db.q("SELECT a.*, e.name_ar FROM pay_adjustments a JOIN employees e ON e.id=a.employee_id "
                               "WHERE a.cycle_end=? ORDER BY a.id", (run["cycle_end"],))
+    ap = payroll.approver()
+    run["approver"] = {"id": ap["id"], "name": payroll.user_name(ap), "active": bool(ap["active"]), "me": ap["id"] == req.user["id"]} if ap else None
+    run["changed"] = payroll.changed_since(run) if run["status"] == "submitted" else []
     return run
 
 
 @route("POST", "/api/admin/payroll/runs/{rid}/{action}", "admin")
 def payroll_action(req):
     rid = int(req.params["rid"])
-    fn = {"approve": payroll.approve_run, "publish": payroll.publish_run, "reopen": payroll.reopen_run}.get(req.params["action"])
+    b, who, u = req.json(), actor(req), req.user
+    fn = {"submit": lambda: payroll.submit_run(rid, who, u),
+          "return": lambda: payroll.return_run(rid, who, u, s(b, "note", max_len=500)),
+          "approve": lambda: payroll.approve_run(rid, who, u, s(b, "seen", max_len=30)),
+          "publish": lambda: payroll.publish_run(rid, who), "reopen": lambda: payroll.reopen_run(rid, who)}.get(req.params["action"])
     if not fn:
         raise HTTPError(404, "إجراء غير معروف")
     try:
-        fn(rid, actor(req))
+        fn()
     except payroll.PayrollError as ex:
         raise HTTPError(400, str(ex))
     return {"ok": True}
@@ -1403,7 +1444,7 @@ def pay_adjust(req):
     cend = payroll.cycle_by_end(iso(b, "cycle_end", True))[1].isoformat()
     run = db.q1("SELECT id, status FROM payroll_runs WHERE cycle_end=?", (cend,))
     if run and run["status"] != "draft":
-        raise HTTPError(400, "مسير هذه الدورة معتمد. أعد فتحه أولًا")
+        raise HTTPError(400, payroll.locked(run["status"]))
     if b.get("employee_id") == "all":
         ids = [r["employee_id"] for r in db.q("SELECT employee_id FROM payroll_lines WHERE run_id=?", (run["id"],))] if run else []
         if not ids:
@@ -1427,7 +1468,7 @@ def pay_adjust_delete(req):
         raise HTTPError(404, "غير موجود")
     run = db.q1("SELECT status FROM payroll_runs WHERE cycle_end=?", (a["cycle_end"],))
     if run and run["status"] != "draft":
-        raise HTTPError(400, "مسير هذه الدورة معتمد")
+        raise HTTPError(400, payroll.locked(run["status"]))
     db.x("DELETE FROM pay_adjustments WHERE id=?", (a["id"],))
     db.audit(actor(req), "pay_adjustment.delete", "pay_adjustment", a["id"],
              {"employee_id": a["employee_id"], "kind": a["kind"], "amount": a["amount"], "note": a["note"]})
@@ -1493,6 +1534,12 @@ def settings_put(req):
             g["new_pension_schedule"] = sorted(sched)
         db.set_setting("gosi", g)
         changed["gosi"] = g
+    if "payroll_approver" in b:
+        aid = int(num(b, "payroll_approver", default=0)) or None
+        if aid and not db.q1("SELECT 1 FROM admins WHERE id=? AND active=1 AND role IN ('owner','admin')", (aid,)):
+            raise HTTPError(400, "اللي يوافق على المسير لازم يكون مدير أو مالك وحسابه شغال")
+        db.set_setting("payroll_approver", aid)
+        changed["payroll_approver"] = aid
     changed.update(_mobile_punch_settings(b))
     db.audit(actor(req), "settings.update", details=changed)
     return {"ok": True}

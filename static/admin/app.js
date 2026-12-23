@@ -16,7 +16,7 @@
   };
   const REQ_ST = { pending: ["بانتظار القرار", "warn"], approved: ["مقبول", "ok"], rejected: ["مرفوض", "bad"], cancelled: ["ملغي", ""],
     paid_off: ["مسددة", "ok"], pending_colleague: ["بانتظار الزميل", "warn"], pending_admin: ["بانتظار الإدارة", "warn"], declined: ["رفضه الزميل", "bad"] };
-  const RUN_ST = { draft: ["مسودة", "warn"], approved: ["معتمد", "info"], published: ["منشور للموظفين", "ok"] };
+  const RUN_ST = { draft: ["مسودة", "warn"], submitted: ["بانتظار الموافقة", "info"], approved: ["معتمد", "info"], published: ["منشور للموظفين", "ok"] };
 
   const S = { me: null, meta: null, shifts: null, emps: null };
   const root = document.getElementById("app");
@@ -59,7 +59,7 @@
   const NAV = [
     ["#/", "اليوم", "house", "var(--blue)"], ["#/employees", "الموظفين", "people", "var(--orange)"],
     ["#/schedule", "الجدول والشفتات", "calendar", "var(--red)"], ["#/attendance", "الحضور", "clock", "var(--indigo)"],
-    ["#/requests", "الطلبات", "tray", "var(--pink)", "req"], ["#/payroll", "الرواتب", "money", "var(--green)", null, "pay"],
+    ["#/requests", "الطلبات", "tray", "var(--pink)", "req"], ["#/payroll", "الرواتب", "money", "var(--green)", "pay", "pay"],
     ["#/documents", "الوثائق", "doc", "var(--teal)", "docs", "pay"], ["#/device", "جهاز البصمة", "finger", "var(--purple)", null, "pay"],
     ["#/settings", "الإعدادات", "gear", "var(--gray)"],
   ];
@@ -86,7 +86,7 @@
       const [, label, ic, , badge] = NAV.find((x) => x[0] === href);
       mtabEl.appendChild(h("a", { href, "data-badge": badge || null }, icon(ic), h("span", { text: label.split(" ")[0] })));
     }
-    mtabEl.appendChild(h("button", { type: "button", "data-more": "1", "data-badge": "docs", onclick: moreSheet }, icon("more"), h("span", { text: "المزيد" })));
+    mtabEl.appendChild(h("button", { type: "button", "data-more": "1", "data-badge": "more", onclick: moreSheet }, icon("more"), h("span", { text: "المزيد" })));
     root.append(h("div", { class: "shell" }, sideEl, mainEl), mtabEl);
   }
 
@@ -123,9 +123,10 @@
       const d = await api("GET", "/api/admin/dashboard");
       const req = d.pending.leaves + d.pending.advances + d.pending.swaps + (d.pending.corrections || 0);
       const docs = d.alerts.filter((a) => a.kind === "document" && a.level !== "info").length;
-      for (const [key, val] of [["req", req], ["docs", docs]]) {
+      const pay = (d.pending.payroll || []).length;
+      for (const [key, val] of [["req", req], ["docs", docs], ["pay", pay], ["more", docs + pay]]) {
         for (const a of [...navEl.querySelectorAll(`[data-badge=${key}]`), ...mtabEl.querySelectorAll(`[data-badge=${key}]`)]) {
-          if (key === "docs" && isSup()) continue;
+          if ((key === "docs" || key === "more") && isSup()) continue;
           const old = a.querySelector(".badge");
           if (old) old.remove();
           if (val) a.appendChild(h("span", { class: "badge", text: val }));
@@ -364,6 +365,7 @@
     const p = d.pending;
     const todoRow = (href, ic, color, label, count) => h("a", { href }, tile(ic, color), h("span", { class: "lbl", text: label }), h("b", { text: count }), chev());
     const todo = h("div", { class: "todo" },
+      (p.payroll || []).map((x) => todoRow(`#/payroll/${x.id}`, "money", "var(--green)", x.kind === "approve" ? "مسير رواتب ينتظر موافقتك" : "مسير رجع لك بملاحظة", 1)),
       todoRow("#/requests", "leaf", "var(--green)", "طلبات إجازة", p.leaves),
       todoRow("#/requests?tab=corrections", "clock", "var(--teal)", "تصحيح بصمة", p.corrections || 0),
       isSup() ? null : todoRow("#/requests?tab=advances", "money", "var(--orange)", "طلبات سلفة", p.advances),
@@ -1084,6 +1086,7 @@
     mk(seg, [["leaves", "الإجازات"], ["corrections", "تصحيح البصمة"], isSup() ? null : ["advances", "السلف"], ["swaps", "تبديل الشفتات"]].filter(Boolean),
       () => tab, (v) => { tab = v; });
     mk(stSeg, [["pending", "بانتظار القرار"], ["all", "الكل"]], () => status, (v) => { status = v; });
+    const who = (r) => (r.decided_by_name && !r.status.startsWith("pending") ? h("div", { class: "small muted", text: `${r.decided_by_name}${r.decided_at ? `، ${date(r.decided_at.slice(0, 10), { day: "numeric", month: "short" })}` : ""}` }) : null);
     const table = (heads, tb) => cardify(h("table", null, h("thead", null, h("tr", null, heads.map((t) => h("th", { text: t })))), tb));
     async function load() {
       clear(out).appendChild(h("div", { class: "loading", text: "جاري التحميل…" }));
@@ -1096,7 +1099,7 @@
             h("td", { class: "small", text: l.reason || "—" }),
             h("td", { class: "num", text: l.balance !== undefined ? n(l.balance) : "—" }),
             h("td", null, l.attachment && !isSup() ? h("a", { href: `/api/admin/leaves/${l.id}/file`, target: "_blank", rel: "noopener", text: "المرفق" }) : l.attachment ? "مرفق" : "—"),
-            h("td", null, chip(REQ_ST, l.status), l.admin_note ? h("div", { class: "small muted", text: l.admin_note }) : null),
+            h("td", null, chip(REQ_ST, l.status), who(l), l.admin_note ? h("div", { class: "small muted", text: l.admin_note }) : null),
             h("td", null, decideButtons(l, d.types))));
         }
         if (!d.leaves.length) tb.appendChild(h("tr", null, h("td", { colspan: 9, class: "empty", text: "ما فيه طلبات" })));
@@ -1110,7 +1113,7 @@
             h("td", null, CORR_KIND[r.kind] || r.kind, r.time ? h("div", { class: "tnum small", text: r.time }) : null),
             h("td", { class: "small", text: r.note || "—" }),
             h("td", null, r.attachment && !isSup() ? h("a", { href: `/api/admin/attendance-requests/${r.id}/file`, target: "_blank", rel: "noopener", text: "المرفق" }) : "—"),
-            h("td", null, chip(REQ_ST, r.status), r.admin_note ? h("div", { class: "small muted", text: r.admin_note }) : null),
+            h("td", null, chip(REQ_ST, r.status), who(r), r.admin_note ? h("div", { class: "small muted", text: r.admin_note }) : null),
             h("td", null, r.status === "pending" ? h("div", { class: "btn-row" },
               h("button", { class: "btn sm primary", text: "قبول", onclick: () => approveCorrection(r) }),
               h("button", { class: "btn sm danger", text: "رفض", onclick: () => decide(`/api/admin/attendance-requests/${r.id}/decide`, "rejected", true) })) : null)));
@@ -1128,7 +1131,7 @@
             h("td", null, a.monthly_installment ? sar(a.monthly_installment) : sar(a.amount / Math.max(a.months, 1))),
             h("td", { text: a.employee_consent ? "موافقة خطية" : "بدون موافقة (حد 10%)" }),
             h("td", { class: "small", text: a.reason || "—" }),
-            h("td", null, chip(REQ_ST, a.status), a.balance !== null && a.balance !== undefined ? h("div", { class: "small muted" }, "المتبقي ", money(a.balance)) : null),
+            h("td", null, chip(REQ_ST, a.status), who(a), a.balance !== null && a.balance !== undefined ? h("div", { class: "small muted" }, "المتبقي ", money(a.balance)) : null),
             h("td", null, a.status === "pending" ? h("div", { class: "btn-row" },
               h("button", { class: "btn sm primary", text: "قبول", onclick: () => approveAdvance(a, d.next_cycle_end) }),
               h("button", { class: "btn sm danger", text: "رفض", onclick: () => decide(`/api/admin/advances/${a.id}/decide`, "rejected", true) })) : null)));
@@ -1140,14 +1143,14 @@
         const tb = h("tbody");
         for (const w of d.swaps.filter((x) => status === "all" || x.status.startsWith("pending"))) {
           tb.appendChild(h("tr", null, h("td", { text: w.requester }), h("td", { text: w.target }), h("td", { text: dayShort(w.date) }),
-            h("td", { class: "small", text: w.note || "—" }), h("td", null, chip(REQ_ST, w.status)),
+            h("td", { class: "small", text: w.note || "—" }), h("td", null, chip(REQ_ST, w.status), who(w)),
             h("td", null, w.status.startsWith("pending") ? h("div", { class: "btn-row" },
               h("button", { class: "btn sm primary", text: "اعتماد التبديل", onclick: () => decide(`/api/admin/swaps/${w.id}/decide`, "approved") }),
               h("button", { class: "btn sm danger", text: "رفض", onclick: () => decide(`/api/admin/swaps/${w.id}/decide`, "rejected") })) : null)));
         }
         if (!tb.children.length) tb.appendChild(h("tr", null, h("td", { colspan: 6, class: "empty", text: "ما فيه طلبات" })));
         clear(out).append(h("div", { class: "table-wrap" }, table(["صاحب الطلب", "مع", "اليوم", "ملاحظة", "الحالة", ""], tb)),
-          h("p", { class: "small muted", text: "الموظف يطلب التبديل، زميله يوافق من موقعه، وبعدها تعتمده أنت ويتعدل الجدول تلقائيًا." }));
+          h("p", { class: "small muted", text: "الموظف يطلب التبديل، زميله يوافق من موقعه، وبعدها يعتمده أي واحد من الإدارة ويتعدل الجدول تلقائيًا." }));
       }
     }
     function decideButtons(l, types) {
@@ -1315,9 +1318,26 @@
     const tb = h("tbody");
     const draft = r.status === "draft";
     for (const l of L) tb.appendChild(h("tr", { class: "click", onclick: () => (draft ? lineEdit(r, l) : lineDetail(l)) }, COLS.map((c) => c[2](l))));
-    const act = async (a, confirmText) => {
-      if (confirmText && !await U.confirmBox("تأكيد", confirmText, "تأكيد")) return;
-      await api("POST", `/api/admin/payroll/runs/${r.id}/${a}`); toast("تم"); route();
+    const act = async (a, confirmText, body, okLabel) => {
+      if (confirmText && !await U.confirmBox(okLabel || "تأكيد", confirmText, okLabel || "تأكيد")) return false;
+      try { await api("POST", `/api/admin/payroll/runs/${r.id}/${a}`, body || {}); } catch (e) { toast(e.message, true); route(); return false; }
+      toast("تم"); refreshBadges(); route(); return true;
+    };
+    // Two steps when an approver is set: one prepares and submits, the approver approves or returns it with a note.
+    const ap = r.approver, sent = r.status === "submitted";
+    const label = `مسير ${date(r.cycle_start)} – ${date(r.cycle_end)}`;
+    const waText = `https://wa.me/?text=${encodeURIComponent(`${label} جاهز وينتظر موافقتك، والصافي ${money(t.net)} ريال.\n${location.origin}/admin#/payroll/${r.id}`)}`;
+    const recalc = async () => { await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end }); toast("تحدثت الأرقام"); route(); };
+    const submit = async () => {
+      const ok = await act("submit", `${warnCount ? `فيه ${notes(warnCount)} في المسير. ` : ""}بيوصل المسير ${ap.name} للموافقة ويتقفل التعديل عليه. تقدر تسحبه قبل ما يوافق.`, null, "رفع المسير");
+      if (ok) {
+        modal("ارتفع المسير", h("div", null, h("p", { text: `بيطلع لـ ${ap.name} أول ما يفتح الداشبورد. لو تبيه يدري الحين أرسل له الرابط.` }),
+          h("div", { class: "btn-row" }, h("a", { class: "btn primary", href: waText, target: "_blank", rel: "noopener", text: "أرسله بالواتساب" }))), [{ label: "تم" }]);
+      }
+    };
+    const giveBack = async () => {
+      const note = await U.promptBox("إرجاع المسير", "وش المطلوب تعديله؟", "", true);
+      if (note) await act("return", null, { note });
     };
     const CAT = { bonus: "مكافأة", allowance: "بدل", penalty: "جزاء", damages: "تلفيات", consented: "بموافقة الموظف", court: "حكم قضائي", retro: "تسوية سابقة", other: "أخرى" };
     const adjBody = h("tbody");
@@ -1339,20 +1359,36 @@
     }
     if (!adjBody.children.length) adjBody.appendChild(h("tr", null, h("td", { colspan: 5, class: "muted", text: "المسير كله على حساب النظام، ما فيه تعديلات ولا مكافآت" })));
     const warnCount = L.reduce((s, l) => s + l.warnings.length, 0);
-    const steps = [["احسب المسودة", "done"], ["راجع وعدّل", draft ? "now" : "done"], ["اعتمد", draft ? "" : "done"],
-      ["انشر القسائم", r.status === "approved" ? "now" : r.status === "published" ? "done" : ""], ["حوّل من البنك", r.status === "published" ? "now" : ""]];
+    const steps = [["احسب المسودة", "done"], ["راجع وعدّل", draft ? "now" : "done"],
+      ap || sent || r.submitted_at ? ["ارفعه", draft ? "" : "done"] : null,
+      ap || r.submitted_at ? [`موافقة ${r.approved_by_name || (ap && ap.name)}`, draft ? "" : sent ? "now" : "done"] : ["اعتمد", draft ? "" : "done"],
+      ["انشر القسائم", r.status === "approved" ? "now" : r.status === "published" ? "done" : ""], ["حوّل من البنك", r.status === "published" ? "now" : ""]].filter(Boolean);
+    const banner = (cls, title, text, ...btns) => h("section", { class: "run-note " + cls }, h("div", null, h("b", { text: title }), text ? h("p", { text }) : null), btns.length ? h("div", { class: "btn-row" }, btns) : null);
+    const when = (v) => (v ? dt(v) : "");
+    const notesBox = [
+      draft && r.return_note ? banner("warn", `رجّعه ${r.returned_by_name || ""}، ${when(r.returned_at)}`, r.return_note) : null,
+      draft && ap && ap.me ? banner("", "المسير للحين مسودة", "بيوصلك للموافقة بعد ما يرتفع.") : null,
+      draft && ap && !ap.active ? banner("warn", `حساب ${ap.name} موقوف`, "غيّر اللي يوافق على المسير من الإعدادات.") : null,
+      sent && r.changed.length ? banner("warn", "تغيرت بيانات بعد ما ارتفع المسير", `الحضور أو الطلبات تغيرت لـ ${r.changed.join("، ")}. حدّث الأرقام وراجعها قبل الموافقة.`, h("button", { class: "btn sm primary", text: "تحديث الأرقام", onclick: recalc })) : null,
+      sent ? banner("", `رفعه ${r.submitted_by_name}، ${when(r.submitted_at)}`, ap && ap.me ? "راجع الأرقام والتعديلات تحت، وبعدها وافق أو رجّعه بملاحظة." : `ينتظر موافقة ${ap ? ap.name : "الإدارة"}.`) : null,
+      !draft && !sent && r.approved_by_name ? banner("ok", `وافق عليه ${r.approved_by_name}، ${when(r.approved_at)}`, r.submitted_by_name ? `رفعه ${r.submitted_by_name}` : null) : null];
     return h("div", null,
       h("a", { href: "#/payroll", class: "back" }, icon("chev", "ico back"), "الرواتب"),
       head(`مسير ${date(r.cycle_start)} – ${date(r.cycle_end)}`, `الصرف ${date(r.pay_date)}، وآخر حساب ${dt(r.computed_at)}`,
         chip(RUN_ST, r.status),
         draft ? h("button", { class: "btn", text: "أعد الحساب", onclick: async () => { await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end }); toast("تم إعادة الحساب"); route(); } }) : null,
         draft ? h("button", { class: "btn", text: "مكافأة أو حسم", onclick: () => adjForm(r) }) : null,
-        draft ? h("button", { class: "btn primary", text: "اعتماد المسير", onclick: () => act("approve", `${warnCount ? `فيه ${notes(warnCount)} في المسير. ` : ""}بعد الاعتماد يتقفل المسير وتُسجل أقساط السلف. تقدر تعيد فتحه لو احتجت.`) }) : null,
+        draft && ap && !ap.me ? h("button", { class: "btn primary", text: `رفع المسير لـ ${ap.name}`, onclick: submit }) : null,
+        sent && ap && ap.me ? h("button", { class: "btn primary", text: "موافقة", onclick: () => act("approve", `الصافي ${money(t.net)} ريال لـ ${plural(t.employees, "موظف واحد", "موظفين", "موظفين", "موظف")}. بعد الموافقة يتقفل المسير وتُسجل أقساط السلف.`, { seen: r.computed_at }, "موافقة") }) : null,
+        sent && ap && ap.me ? h("button", { class: "btn", text: "إرجاع مع ملاحظة", onclick: giveBack }) : null,
+        sent && !(ap && ap.me) ? h("button", { class: "btn", text: "سحب المسير", onclick: () => act("return", "يرجع المسير مسودة وتقدر تعدل عليه، وبعدها ترفعه من جديد.", null, "سحب المسير") }) : null,
+        sent && ap && !ap.me ? h("a", { class: "btn", href: waText, target: "_blank", rel: "noopener", text: "ذكّره بالواتساب" }) : null,
+        (draft || sent) && !ap ? h("button", { class: "btn primary", text: "اعتماد المسير", onclick: () => act("approve", `${warnCount ? `فيه ${notes(warnCount)} في المسير. ` : ""}بعد الاعتماد يتقفل المسير وتُسجل أقساط السلف. تقدر تعيد فتحه لو احتجت.`) }) : null,
         r.status === "approved" ? h("button", { class: "btn primary", text: "نشر القسائم للموظفين", onclick: () => act("publish", "كل موظف بيشوف قسيمة راتبه في موقع الموظفين.") }) : null,
-        !draft ? h("button", { class: "btn", text: "إعادة فتح", onclick: () => act("reopen", "إعادة الفتح ترجع المسير مسودة وتلغي تسجيل أقساط السلف لهذه الدورة.") }) : null,
+        !draft && !sent ? h("button", { class: "btn", text: "إعادة فتح", onclick: () => act("reopen", `إعادة الفتح ترجع المسير مسودة وتلغي تسجيل أقساط السلف لهذه الدورة.${ap ? " وبعد التعديل يحتاج موافقة من جديد." : ""}`) }) : null,
         h("a", { class: "btn", href: `/api/admin/payroll/runs/${r.id}/export.xlsx`, text: "Excel" }),
         h("a", { class: "btn", href: `/api/admin/payroll/runs/${r.id}/export.docx`, text: "Word" })),
-      h("div", { class: "stepper", "aria-label": "خطوات المسير" }, steps.map(([label, cls]) => h("span", { class: cls || null, text: label }))),
+      h("div", { class: "stepper", "aria-label": "خطوات المسير" }, steps.map(([label, cls]) => h("span", { class: cls || null, text: label }))), notesBox,
       h("div", { class: "ledger" },
         h("div", null, h("span", { text: "إجمالي الرواتب" }), h("b", { class: "num", text: money(t.gross) })),
         h("div", null, h("span", { text: "أوفر تايم" }), h("b", { class: "num", text: money(t.ot_pay) })),
@@ -1362,7 +1398,7 @@
         h("div", null, h("span", { text: "تأمينات على المنشأة" }), h("b", { class: "num", text: money(t.gosi_employer) }))),
       h("div", { class: "table-wrap" }, h("table", null, h("thead", null, h("tr", null,
         COLS.map((c, i) => h("th", { class: i && i < COLS.length - 1 ? "end" : "", text: c[0] })))), tb)),
-      h("p", { class: "small muted" }, draft ? "اضغط على أي موظف عشان تعدّل راتبه أو تضيف له مكافأة. " : "المسير معتمد. أعد فتحه لو تبي تعدّل. اضغط على أي موظف لتفاصيل الحساب. ",
+      h("p", { class: "small muted" }, draft ? "اضغط على أي موظف عشان تعدّل راتبه أو تضيف له مكافأة. " : sent ? "اضغط على أي موظف لتفاصيل حسابه. " : "المسير معتمد. أعد فتحه لو تبي تعدّل. اضغط على أي موظف لتفاصيل الحساب. ",
         "ملف Excel فيه ورقة للتحويل البنكي، ولو بنكك يطلب CSV نزّل ", h("a", { href: `/api/admin/payroll/runs/${r.id}/export.csv`, text: "ملف CSV" }), "."),
       h("section", { class: "panel", style: { marginTop: "1rem" } }, h("div", { class: "panel-head" }, h("h2", { text: "التعديلات والمكافآت في هذه الدورة" }),
         t.system_net && Math.abs(t.system_net - t.net) >= 0.01 ? h("span", { class: "small muted" }, "الصافي على حساب النظام ", sar(t.system_net)) : null),
@@ -1937,8 +1973,27 @@
     for (const a of (adm && adm.admins) || []) {
       admBox.appendChild(h("div", { class: "alert-line" }, h("b", { class: "num", text: a.username }), h("span", { text: a.name || "" }),
         h("span", { class: "chip " + (a.active ? "ok" : ""), text: a.active ? ROLE[a.role] || a.role : "موقوف" }),
-        owner && a.id !== S.me.id ? h("button", { class: "btn sm ghost", style: { marginInlineStart: "auto" }, text: a.active ? "إيقاف" : "تفعيل",
-          onclick: async () => { await api("POST", `/api/admin/admins/${a.id}/toggle`); route(); } }) : null));
+        owner && a.id !== S.me.id ? h("div", { class: "btn-row", style: { marginInlineStart: "auto" } },
+          a.active ? h("button", { class: "btn sm ghost", text: "كلمة مرور جديدة", onclick: async () => {
+            if (!await U.confirmBox("كلمة مرور جديدة", `بتطلع لك كلمة مرور مؤقتة ترسلها لـ ${a.name || a.username}، والقديمة بتتوقف.`, "إصدار")) return;
+            const x = await api("POST", `/api/admin/admins/${a.id}/reset-password`);
+            const copyText = `داشبورد ملفى: ${location.origin}/admin\nاسم المستخدم: ${x.username}\nكلمة المرور المؤقتة: ${x.password}\nأول ما تدخل بيطلب منك تغييرها.`;
+            modal(`دخول ${a.name || a.username}`, h("div", null, h("p", null, "اسم المستخدم: ", h("span", { class: "copy", text: x.username })), h("p", null, "كلمة المرور المؤقتة: ", h("span", { class: "copy", text: x.password })),
+              h("p", { class: "small muted", text: "ما بتطلع مرة ثانية. أول ما يدخل بيطلب منه النظام يغيّرها." }),
+              h("div", { class: "btn-row" }, h("a", { class: "btn primary", href: `https://wa.me/?text=${encodeURIComponent(copyText)}`, target: "_blank", rel: "noopener", text: "أرسلها له بالواتساب" }))), [{ label: "تم" }]);
+          } }) : null,
+          h("button", { class: "btn sm ghost", text: a.active ? "إيقاف" : "تفعيل",
+            onclick: async () => { try { await api("POST", `/api/admin/admins/${a.id}/toggle`); route(); } catch (e) { toast(e.message, true); } } })) : null));
+    }
+    const signers = ((adm && adm.admins) || []).filter((a) => a.active && a.role !== "supervisor");
+    if (!isSup() && adm) {
+      const cur = S.meta.settings.payroll_approver || "";
+      const sel = select("payroll_approver", [["", "بدون، اللي يجهّزه يعتمده"]].concat(signers.map((a) => [a.id, a.name || a.username])), cur, { disabled: !owner });
+      sel.addEventListener("change", async () => {
+        try { await api("PUT", "/api/admin/settings", { payroll_approver: sel.value || 0 }); S.meta = null; await meta(); toast("انحفظ"); }
+        catch (e) { toast(e.message, true); sel.value = cur; }
+      });
+      admBox.appendChild(h("div", { class: "grid", style: { marginTop: "14px" } }, field("مين يوافق على مسير الرواتب", sel, "واحد يجهّز المسير ويرفعه، وهذا الشخص يوافق عليه. الطلبات الثانية يعتمدها أي مدير أو مالك.")));
     }
     const logBody = h("tbody");
     for (const l of ((log && log.log) || []).slice(0, 120)) {

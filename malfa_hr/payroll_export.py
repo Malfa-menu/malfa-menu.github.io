@@ -9,7 +9,7 @@ BRAND = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHARCOAL, ORANGE, WHITE = "282828", "F15A24", "FFFFFF"
 PAPER, LINE, SOFT, MUTED = "F3F3F2", "DCDCDA", "FDE6DD", "6B6B6B"
 MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
-STATUS = {"draft": "مسودة غير معتمدة", "approved": "معتمد", "published": "معتمد ومنشور"}
+STATUS = {"draft": "مسودة غير معتمدة", "submitted": "بانتظار الموافقة", "approved": "معتمد", "published": "معتمد ومنشور"}
 CATEGORY = {"bonus": "مكافأة", "allowance": "بدل", "penalty": "جزاء", "damages": "تلفيات", "consented": "حسم بموافقة الموظف",
             "court": "حكم قضائي", "retro": "تسوية سابقة", "net": "تسوية", "other": None}
 MONEY = '#,##0.00;[Red]-#,##0.00;"—"'
@@ -96,15 +96,25 @@ def _band(sh, ncols, title, sub, widths, logo_cols=2):
     sh.merge(3, logo_cols + 1, 3, last)
 
 
-def _sign(sh, r, ncols):
-    """Three places to sign, spread over the sheet's width."""
-    third = max(1, ncols // 3)
+def signers(run):
+    """Who signs. Once the run went through the two steps in the system, their names and dates are printed."""
+    if not run.get("submitted_by_name"):
+        return [f"{t} (الاسم والتوقيع والتاريخ)" for t in ("إعداد", "مراجعة", "اعتماد")]
+    out = [f"أعدّه: {run['submitted_by_name']}، {day_ar(run['submitted_at'][:10])}"]
+    out.append(f"وافق عليه: {run['approved_by_name']}، {day_ar(run['approved_at'][:10])}" if run.get("approved_by_name") and run.get("approved_at")
+               else "الموافقة (الاسم والتوقيع والتاريخ)")
+    return out
+
+
+def _sign(sh, r, ncols, labels):
+    """Places to sign, spread over the sheet's width."""
+    third = max(1, ncols // len(labels))
     sh.heights[r] = 34
-    for i, label in enumerate(("إعداد", "مراجعة", "اعتماد")):
+    for i, label in enumerate(labels):
         a = 1 + i * third
         b = max(a, a + third - 2) if third > 1 else a
         sh.fill_row(r, a, b, bottom=f"thin:{MUTED}")
-        sh.set(r + 1, a, f"{label} (الاسم والتوقيع والتاريخ)", color=MUTED, size=9)
+        sh.set(r + 1, a, label, color=MUTED, size=9, indent=1)
         sh.merge(r + 1, a, r + 1, b)
 
 
@@ -216,7 +226,7 @@ def to_xlsx(run, settings):
         sh.set(r, 1, None, fill=SOFT)
         sh.set(r, 2, "خانات عدّلتها الإدارة بعد حساب النظام، وتفاصيلها في ورقة «التعديلات».", color=MUTED, size=9, indent=1)
         r += 1
-    _sign(sh, r + 1, n)
+    _sign(sh, r + 1, n, signers(run))
     sh.freeze = (hd, 2)
     sh.title_rows = (g, hd)
 
@@ -346,9 +356,17 @@ def to_docx(run, settings):
         doc.add(T(ew, trs, pad=70))
 
     # signatures stay together on one page
-    gap, sw = 500, (W - 1000) // 3
-    sws = [sw, gap, sw, gap, W - 2 * sw - 2 * gap]
+    labels, gap = signers(run), 500
+    sw = (W - gap * (len(labels) - 1)) // len(labels)
+    sws, texts = [], []
+    for i, t in enumerate(labels):
+        if i:
+            sws.append(gap)
+            texts.append("")
+        sws.append(sw)
+        texts.append(t)
+    sws[-1] += W - sum(sws)
     line = office.row([C(P(before=700, keep=True), x, bottom=None if i % 2 else f"6:{MUTED}") for i, x in enumerate(sws)])
-    names = office.row([C(P(R(t, 9.5, color=MUTED) if t else ""), x) for t, x in zip(("إعداد (الاسم والتوقيع والتاريخ)", "", "مراجعة (الاسم والتوقيع والتاريخ)", "", "اعتماد (الاسم والتوقيع والتاريخ)"), sws)])
+    names = office.row([C(P(R(t, 9.5, color=MUTED) if t else ""), x) for t, x in zip(texts, sws)])
     doc.add(P(before=240, keep=True), T(sws, [line, names]), P())
     return doc.save()
