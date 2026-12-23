@@ -172,14 +172,23 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
         warnings.append(f"بصمات ناقصة ({sm['missing_punch']}): ما انخصم تأخيرها لين تتصحح. راجعها قبل الاعتماد")
 
     # Overtime: rest days, official holidays, covers (all hours), plus scheduled hours over the legal caps.
-    ot_min = sm["ot"]
-    struct_min = 0
+    # Every day (and week over the cap) is one item: the system's minutes, and the management's where it changed them.
+    ot_items = [{"key": r["date"], "kind": r["ot_kind"] or ("over_cap" if r["excess_system"] else "manual"), "system": r["ot_system"],
+                 "minutes": r["ot"] + r["excess"] if manual else r["ot_system"], "edited": manual and "ot_edited" in r["flags"],
+                 "in": r["in"], "out": r["out"], "note": r.get("ot_note"), "by": r.get("ot_by"), "at": r.get("ot_at")}
+                for r in employed if r["ot_system"] or (manual and "ot_edited" in r["flags"])]
     weeks = []
     if settings.get("pay_structural_ot"):
-        struct_min = sm["excess"]
-        wk_total, weeks = attendance.weekly_excess(emp, (prior_days or []) + days, settings, cstart, cend)
-        struct_min += wk_total
-    ot_pay = (ot_min + struct_min) / 60.0 * ot_rate
+        _, weeks = attendance.weekly_excess(emp, (prior_days or []) + days, settings, cstart, cend)
+    week_ov = {r["item"]: r for r in db.q("SELECT * FROM ot_overrides WHERE employee_id=? AND item LIKE 'week:%'", (emp["id"],))} if manual else {}
+    for w in weeks:
+        o = week_ov.get("week:" + w["week_end"])
+        ot_items.append({"key": "week:" + w["week_end"], "kind": "week", "system": w["minutes"], "minutes": int(o["minutes"]) if o else w["minutes"],
+                         "edited": bool(o), "in": None, "out": None, "note": o["note"] if o else None,
+                         "by": o["created_by"] if o else None, "at": o["created_at"] if o else None})
+    ot_system_min = sum(x["system"] for x in ot_items)
+    ot_min = ot_system_min
+    ot_pay = ot_min / 60.0 * ot_rate
 
     adds, deds = [], []
     for a in db.q("SELECT * FROM pay_adjustments WHERE employee_id=? AND cycle_end=? ORDER BY id", (emp["id"], cend.isoformat())):
@@ -228,9 +237,18 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
     if edited_qty("absent") is not None:
         absent_days = _tidy(edited_qty("absent"))
     ot_system = ot_pay
-    ot_pay = edit("ot", ot_pay, lambda q: q * ot_rate, round((ot_min + struct_min) / 60.0, 2))
-    if edited_qty("ot") is not None:
-        ot_min, struct_min = int(round(edited_qty("ot") * 60)), 0
+    by_day = [x for x in ot_items if x["edited"]]
+    if "ot" in ov:          # a total set by hand wins over the days
+        ot_pay = edit("ot", ot_pay, lambda q: q * ot_rate, round(ot_system_min / 60.0, 4))
+        if edited_qty("ot") is not None:
+            ot_min = int(round(edited_qty("ot") * 60))
+    elif by_day:
+        ot_min = sum(x["minutes"] for x in ot_items)
+        ot_pay = r2(ot_min / 60.0 * ot_rate)
+        last = max(by_day, key=lambda x: x["at"] or "")
+        edits.append({"field": "ot", "label": OVERRIDABLE["ot"]["ar"], "sign": 1, "system": ot_system, "value": ot_pay, "qty": round(ot_min / 60.0, 4),
+                      "system_qty": round(ot_system_min / 60.0, 4), "by_day": True, "by": last["by"], "at": last["at"],
+                      "note": "، ".join(dict.fromkeys(x["note"] for x in by_day if x["note"])) or None})
     late_ded = edit("late", late_ded)
     unpaid_ded = edit("unpaid", unpaid_ded)
     sick_ded = edit("sick", sick_ded)
@@ -354,7 +372,7 @@ def compute_line(emp, cstart, cend, days, settings, run_id=None, prior_days=None
         "late_minutes": late_min, "early_minutes": early_min, "late_deduction": late_ded, "pending_fix": pending_fix,
         "unpaid_leave_days": unpaid_days, "unpaid_leave_deduction": unpaid_ded,
         "sick": sick_detail, "sick_deduction": sick_ded,
-        "ot_minutes": ot_min + struct_min, "ot_rest_minutes": ot_min, "ot_struct_minutes": struct_min, "ot_weeks": weeks,
+        "ot_minutes": ot_min, "ot_system_minutes": ot_system_min, "ot_items": ot_items,
         "ot_pay": ot_pay,
         "advances": adv_items, "advance_deduction": adv_total,
         "additions": adds, "deductions": deds,
@@ -442,8 +460,24 @@ def compute_run(cycle_end, actor):
     return run["id"]
 
 
-def save_line(rid, employee_id, overrides, items, note, actor):
+def set_ot(employee_id, item, minutes, note, actor):
+    """Set one day's (or week's) overtime by hand; None goes back to the system's figure. Inside a transaction."""
+    if minutes is None:
+        db.conn().execute("DELETE FROM ot_overrides WHERE employee_id=? AND item=?", (employee_id, item))
+        return
+    db.conn().execute("INSERT INTO ot_overrides(employee_id, item, minutes, note, created_by, created_at) VALUES (?,?,?,?,?,?) "
+                      "ON CONFLICT(employee_id, item) DO UPDATE SET minutes=excluded.minutes, note=excluded.note, "
+                      "created_by=excluded.created_by, created_at=excluded.created_at", (employee_id, item, int(minutes), note, actor, db.now_s()))
+
+
+def _cycle_ot_items(employee_id, cstart, cend):
+    return [r["item"] for r in db.q("SELECT item FROM ot_overrides WHERE employee_id=?", (employee_id,))
+            if str(cstart) <= r["item"].replace("week:", "") <= str(cend)]
+
+
+def save_line(rid, employee_id, overrides, items, note, actor, ot_items=None, ot_reset=False):
     """Apply the owner's changes to one employee, then recompute the run, all or nothing.
+    `ot_items`: {date or "week:<Saturday>": minutes, or None for the system's figure}; `ot_reset` drops every overtime change.
     `overrides`: {field: None | {"amount": x} | {"qty": x}}; a field that is not mentioned stays as it is.
     `items`: None (untouched) or the full list of additions and deductions this employee should have."""
     with LOCK, db.tx():
@@ -458,6 +492,16 @@ def save_line(rid, employee_id, overrides, items, note, actor):
         before = overrides_for(employee_id, cend)
         log = {"employee_id": employee_id, "cycle_end": cend}
         changes = {}
+        if ot_reset:
+            overrides = {**overrides, "ot": None}
+            for key in _cycle_ot_items(employee_id, run["cycle_start"], cend):
+                set_ot(employee_id, key, None, None, actor)
+            changes["ot"] = "system"
+        for key, minutes in (ot_items or {}).items():
+            if not (run["cycle_start"] <= key.replace("week:", "") <= cend):
+                raise PayrollError("اليوم خارج دورة هذا المسير")
+            set_ot(employee_id, key, minutes, note, actor)
+            changes.setdefault("ot_days", {})[key] = "system" if minutes is None else minutes
         for field, o in overrides.items():
             old = before.get(field)
             if o is None:

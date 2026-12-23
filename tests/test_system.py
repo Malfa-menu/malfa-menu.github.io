@@ -1012,3 +1012,76 @@ class TBApprovals(Base):
         O.call("PUT", "/api/admin/settings", {"payroll_approver": 0})
         O.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
         self.assertEqual(act(O, "approve")[0], 200)
+
+
+class TCOvertimeDays(Base):
+    """The system counts overtime day by day; the owner may change, drop or add any day."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+    CE = "2026-06-20"
+
+    def test_days(self):
+        db.set_setting("tracking_start", "2026-01-01")
+        db.set_setting("payroll_approver", None)
+        O = self.admin
+        e = mk_emp("7970", "7970")
+        punches = []
+        for day in labor.daterange("2026-05-21", self.CE):
+            if day.weekday() != 4:
+                punches += [{"pin": "7970", "ts": f"{day} 08:29:00"}, {"pin": "7970", "ts": f"{day} 16:01:00"}]
+        for day, a, b in (("2026-05-22", "10:00:00", "16:00:00"), ("2026-06-05", "09:00:00", "13:00:00")):   # two rest days: 6 h and 4 h
+            punches += [{"pin": "7970", "ts": f"{day} {a}"}, {"pin": "7970", "ts": f"{day} {b}"}]
+        adms.ingest_punches(punches, "import", actor="test")
+        rid = O.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})[1]["id"]
+        get = lambda: next(x for x in O.call("GET", f"/api/admin/payroll/runs/{rid}")[1]["lines"] if x["employee_id"] == e["id"])
+        put = lambda **b: O.call("PUT", f"/api/admin/payroll/runs/{rid}/lines/{e['id']}", b)
+        l0 = get()
+        self.assertEqual([(x["key"], x["system"], x["kind"]) for x in l0["ot_items"]], [("2026-05-22", 360, "rest_day"), ("2026-06-05", 240, "rest_day")])
+        self.assertEqual((l0["ot_minutes"], l0["edits"]), (600, []))
+
+        # less on one day, none on another, and a day the system did not count
+        self.assertEqual(put(ot_items={"2026-05-22": 270, "2026-06-05": 0, "2026-06-10": 90}, note="اتفقنا")[0], 200)
+        l = get()
+        self.assertEqual((l["ot_minutes"], l["ot_system_minutes"]), (360, 600))
+        self.assertAlmostEqual(l["ot_pay"], 6 * l["ot_rate"], delta=0.01)
+        self.assertEqual((l["edits"][0]["by_day"], l["edits"][0]["system"], l["edits"][0]["note"]), (True, l0["ot_pay"], "اتفقنا"))
+        self.assertEqual((l["system_net"], [x["minutes"] for x in l["ot_items"]]), (l0["net"], [270, 0, 90]))
+        self.assertAlmostEqual(l["net"], l0["net"] - l0["ot_pay"] + l["ot_pay"], delta=0.01)
+        # recomputing keeps them; the attendance page shows the same hours
+        O.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual(get()["ot_minutes"], 360)
+        att = O.call("GET", f"/api/admin/attendance?start=2026-05-21&end={self.CE}&employee_id={e['id']}")[1]["employees"][0]
+        self.assertEqual(att["summary"]["ot"], 360)
+        # a total typed by hand wins over the days, and dropping it brings the days back
+        put(overrides={"ot": {"qty": 8}})
+        self.assertEqual(get()["ot_minutes"], 480)
+        put(overrides={"ot": None})
+        self.assertEqual(get()["ot_minutes"], 360)
+        # one day back to the system, then everything
+        put(ot_items={"2026-05-22": None})
+        self.assertEqual(get()["ot_minutes"], 450)
+        put(ot_reset=True)
+        l = get()
+        self.assertEqual((l["ot_minutes"], l["edits"], l["net"]), (600, [], l0["net"]))
+
+        # from the attendance page
+        st, d = O.call("PUT", "/api/admin/attendance/overtime", {"employee_id": e["id"], "date": "2026-06-05", "minutes": 120, "note": "ساعتين بس"})
+        self.assertEqual((st, d["total_fixed"], d["retro"]), (200, False, None))
+        O.call("POST", "/api/admin/payroll/compute", {"cycle_end": self.CE})
+        self.assertEqual(get()["ot_minutes"], 480)
+        # outside the cycle, or nonsense, is refused
+        for bad in ({"2026-07-01": 60}, {"2026-06-05": -5}, {"2026-06-05": 5000}, {"x": 5}):
+            self.assertEqual(put(ot_items=bad)[0], 400, bad)
+        # after approval a day's change becomes a settlement in the next payroll
+        self.assertEqual(O.call("POST", f"/api/admin/payroll/runs/{rid}/approve")[0], 200)
+        st, d = O.call("PUT", "/api/admin/attendance/overtime", {"employee_id": e["id"], "date": "2026-06-05", "minutes": 180})
+        self.assertAlmostEqual(d["retro"]["amount"], round(l0["ot_rate"], 2), delta=0.02)
+        # the employee sees the approved hours without the notes behind them
+        pin = O.call("POST", f"/api/admin/employees/{e['id']}/reset-pin", {})[1]["pin"]
+        c = Client(f"http://127.0.0.1:{self.port}")
+        c.call("POST", "/api/portal/login", {"login": "7970", "pin": pin})
+        c.call("POST", "/api/portal/pin", {"current": pin, "new": "135791"})
+        d = c.call("GET", f"/api/portal/attendance?cycle_end={self.CE}")[1]
+        self.assertEqual(d["summary"]["ot"], 540)
+        self.assertNotIn("ot_note", json.dumps(d))
+        self.assertNotIn("ot_edited", json.dumps(d))

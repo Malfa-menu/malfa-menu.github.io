@@ -157,6 +157,8 @@ def home(req):
     bday = business_today()
     cstart, cend = payroll.cycle_for(bday)
     days = attendance.compute([e], cstart, min(cend, bday))[e["id"]]
+    for d_ in days:
+        staff_view(d_)
     today_rec = days[-1] if days and days[-1]["date"] == bday.isoformat() else None
     ctx = attendance.Context(bday, bday + timedelta(days=6), [e])
     upcoming = []
@@ -245,6 +247,14 @@ def mobile_punch(req):
     return {"ok": True, "ts": ts, "kind": "in" if count % 2 else "out", "distance": int(round(dist))}
 
 
+def staff_view(rec):
+    """What the management wrote about a day stays with the management."""
+    for k in ("note", "ot_note", "ot_by", "ot_at", "ot_system", "excess_system"):
+        rec.pop(k, None)
+    rec["flags"] = [f for f in rec["flags"] if f != "ot_edited"]
+    return rec
+
+
 @route("GET", "/api/portal/attendance", "employee")
 def my_attendance(req):
     e = req.user
@@ -254,7 +264,7 @@ def my_attendance(req):
     end = min(cend, bday)
     days = attendance.compute([e], cstart, end)[e["id"]] if end >= cstart else []
     for d_ in days:
-        d_.pop("note", None)
+        staff_view(d_)
     return {"start": cstart.isoformat(), "end": cend.isoformat(), "days": days, "summary": attendance.summarize(days),
             "prev_end": (cstart - timedelta(days=1)).isoformat(),
             "next_end": payroll.cycle_for(cend + timedelta(days=1))[1].isoformat() if cend < bday else None}
@@ -424,7 +434,7 @@ def payslip(req):
         raise HTTPError(404, "غير موجود | Not found")
     st = db.get_settings()
     line = json.loads(r["data"])
-    for k in ("iban", "edits", "system_net", "warnings"):   # internal to the management
+    for k in ("iban", "edits", "system_net", "warnings", "ot_items", "ot_system_minutes"):   # internal to the management
         line.pop(k, None)
     return {"run": {"id": r["id"], "cycle_start": r["cycle_start"], "cycle_end": r["cycle_end"], "pay_date": r["pay_date"]},
             "line": line, "company_ar": st["company_name_ar"], "company_en": st["company_name_en"]}

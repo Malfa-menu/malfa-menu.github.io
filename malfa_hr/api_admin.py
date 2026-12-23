@@ -822,6 +822,21 @@ def attendance_override(req):
     return {"ok": True, "retro": payroll.retro_check(e["id"], day, actor(req))}
 
 
+@route("PUT", "/api/admin/attendance/overtime", "admin")
+def attendance_overtime(req):
+    """One day's overtime, set by hand from the attendance page. `minutes` empty goes back to the system's figure."""
+    b = req.json()
+    e = get_emp(int(num(b, "employee_id", True)))
+    day = iso(b, "date", True)
+    minutes = None if b.get("minutes") in (None, "") else int(round(num(b, "minutes", True, lo=0, hi=1440)))
+    with db.tx():
+        payroll.set_ot(e["id"], day, minutes, s(b, "note", max_len=200), actor(req))
+    db.audit(actor(req), "attendance.overtime", "employee", e["id"], {"date": day, "minutes": minutes, "note": s(b, "note", max_len=200)})
+    cend = payroll.cycle_for(day)[1].isoformat()
+    return {"ok": True, "retro": payroll.retro_check(e["id"], day, actor(req)),
+            "total_fixed": "ot" in payroll.overrides_for(e["id"], cend)}
+
+
 @route("GET", "/api/admin/review", "admin")
 def review(req):
     """What needs fixing from the last few days: missing punches and unexplained absences."""
@@ -1410,8 +1425,16 @@ def payroll_edit_line(req):
         left = json.loads(line["data"]).get("advance_balance", 0) if line else 0
         if overrides["advance"]["amount"] > left + 0.005:
             raise HTTPError(400, f"المتبقي على الموظف من السلف {left:,.2f} فقط" if left else "ما على الموظف سلف قائمة. سجّلها أول من الطلبات")
+    ot_items = {}
+    if b.get("ot_items"):
+        if not isinstance(b["ot_items"], dict) or len(b["ot_items"]) > 45:
+            raise HTTPError(400, "البيانات المرسلة غير صالحة")
+        for key, v in b["ot_items"].items():
+            week = str(key).startswith("week:")
+            day = iso(str(key).replace("week:", ""), "date", True)
+            ot_items[("week:" if week else "") + day] = None if v is None else int(round(num({"m": v}, "m", True, lo=0, hi=3600 if week else 1440)))
     try:
-        line = payroll.save_line(rid, eid, overrides, items, s(b, "note", max_len=200), actor(req))
+        line = payroll.save_line(rid, eid, overrides, items, s(b, "note", max_len=200), actor(req), ot_items, b.get("ot_reset") is True)
     except payroll.PayrollError as ex:
         raise HTTPError(400, str(ex))
     return {"ok": True, "line": line}

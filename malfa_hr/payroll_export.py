@@ -58,7 +58,11 @@ def changes(run):
         for e in ln.get("edits") or []:
             if e["field"] == "net":
                 continue        # shown below as the settlement line it creates
-            out.append({"name": ln["name_ar"], "item": e["label"], "system": e["system"], "value": e["value"],
+            item = e["label"]
+            if e.get("qty") is not None and e.get("system_qty") is not None:
+                unit = "ساعة" if e["field"] == "ot" else "يوم"
+                item += f" ({round(e['qty'], 2):g} {unit} بدل {round(e['system_qty'], 2):g})"
+            out.append({"name": ln["name_ar"], "item": item, "system": e["system"], "value": e["value"],
                         "effect": r2((e["value"] - e["system"]) * e["sign"]), "note": e.get("note") or ""})
         net = next((e for e in ln.get("edits") or [] if e["field"] == "net"), None)
         for kind, sign in (("additions", 1), ("deductions", -1)):

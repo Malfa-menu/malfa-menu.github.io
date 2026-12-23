@@ -357,7 +357,7 @@
       sec(t("this_cycle")),
       h("div", { class: "stats" },
         stat(t("present_days"), sm.present, "check", "var(--green)"), stat(t("absent_days"), sm.absent, "alert", "var(--red)"),
-        stat(t("late_total"), hm(sm.late), "clock", "var(--orange)"), stat(t("ot_total"), hm(sm.ot), "plus", "var(--blue)")),
+        stat(t("late_total"), hm(sm.late), "clock", "var(--orange)"), stat(t("ot_total"), hm(sm.ot + (sm.excess || 0)), "plus", "var(--blue)")),
       h("p", { class: "foot", text: t("cycle_range", date(d.cycle.start), date(d.cycle.end), date(d.cycle.pay_date)) }),
       sec(t("leave_balance")),
       h("div", { class: "list" }, row({ onclick: leaveForm, cls: "with-tile" }, tile("leaf", "var(--green)"),
@@ -461,7 +461,7 @@
       const bits = [r.in ? `${time(r.in)} – ${r.out ? time(r.out) : "…"}` : "—"];
       if (r.late) bits.push(t("late_by", hm(r.late)));
       if (r.early) bits.push(t("early_by", hm(r.early)));
-      if (r.ot) bits.push(t("ot_by", hm(r.ot)));
+      if (r.ot + (r.excess || 0)) bits.push(t("ot_by", hm(r.ot + (r.excess || 0))));
       if (sentFor.has(r.date)) bits.push(t("rq_pending"));
       list.appendChild(row({ onclick: () => dayDetail(r, sentFor.has(r.date)) }, h("div", { class: "date" }, h("b", { text: p.getDate() }), h("span", { text: U.dayName(r.date) })),
         main(bits[0], bits.slice(1).join(SEP())), stChip(r), chev()));
@@ -475,7 +475,7 @@
         h("button", { class: "btn sm", text: t("next"), disabled: !d.next_end, onclick: () => { cycleEnd = d.next_end; route(); } })),
       h("div", { class: "stats" },
         stat(t("present_days"), sm.present, "check", "var(--green)"), stat(t("absent_days"), sm.absent, "alert", "var(--red)"),
-        stat(t("late_total"), hm(sm.late), "clock", "var(--orange)"), stat(t("ot_total"), hm(sm.ot), "plus", "var(--blue)")),
+        stat(t("late_total"), hm(sm.late), "clock", "var(--orange)"), stat(t("ot_total"), hm(sm.ot + (sm.excess || 0)), "plus", "var(--blue)")),
       sm.missing_punch ? h("div", { class: "banner" }, icon("alert"), h("span", { text: t("missing_note") })) : null,
       fixes.length ? [sec(t("my_fixes_title")), h("div", { class: "list" }, fixes)] : null,
       sec(t("attendance")), list);

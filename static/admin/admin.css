@@ -138,6 +138,24 @@ td.end .small { white-space: nowrap; }
 .pe-sub { display: flex; gap: 8px; padding: 0 14px 12px; }
 .pay-edit .pe-sub select, .pay-edit .pe-sub input { flex: 1; min-width: 0; background: var(--card); border: 0; border-radius: 10px; height: 38px; padding: 0 10px; font-size: 15px; color: var(--label); }
 .pe-add { display: flex; gap: 8px; margin-top: 10px; }
+/* hours and minutes, and the overtime days */
+.hm-in { display: flex; align-items: center; gap: 4px; background: var(--card); border-radius: 10px; padding: 0 10px; height: 38px; flex: none; color: var(--label-2); font-size: 13px; }
+.hm-in input[type=number] { width: 30px; border: 0; background: none; padding: 0; height: 100%; min-height: 0; text-align: center; direction: ltr; font-size: 16px; font-variant-numeric: tabular-nums; color: var(--label); box-shadow: none; -moz-appearance: textfield; appearance: textfield; }
+.hm-in input::-webkit-inner-spin-button, .hm-in input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.hm-in input:focus { outline: none; }
+.hm-in:focus-within { box-shadow: inset 0 0 0 2px var(--tint); }
+.btn-row > .hm-in { background: var(--fill); }
+.pe-row.changed > .hm-in { box-shadow: inset 0 0 0 1.5px var(--brand); }
+.pe-row.pe-ot.changed > .hm-in { box-shadow: none; }
+.ot-box > summary { padding: 11px 14px; font-size: 13.5px; font-weight: 600; color: var(--tint); cursor: pointer; }
+.ot-box.ro { margin: 10px 0; background: var(--fill); border-radius: 14px; }
+.ot-days { border-top: 1px solid var(--sep); padding-inline-start: 12px; }
+.ot-days > * + * { border-top: 1px solid var(--sep); }
+.ot-days.off > .pe-row:not(.ot-add) { opacity: .45; }
+.ot-days.off > .pe-row:focus-within { opacity: 1; }
+.ot-days .pe-label > span { font-size: 15px; }
+.pay-edit .ot-add input[type=date] { width: auto; height: 38px; background: var(--card); border: 0; border-radius: 10px; padding: 0 10px; font-size: 15px; color: var(--label); }
+@media (max-width: 560px) { .pe-ot { flex-wrap: wrap; justify-content: space-between; } .pe-ot .pe-label { flex: 1 0 100%; } }
 .pe-net { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 20px 0 10px; padding: 14px 16px; border-radius: 16px; background: var(--charcoal); color: #fff; }
 .pe-net span { font-weight: 600; } .pe-net .pe-hint { color: rgba(255, 255, 255, .7); }
 .pe-net b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; }

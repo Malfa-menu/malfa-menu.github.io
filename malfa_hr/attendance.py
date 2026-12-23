@@ -102,6 +102,8 @@ class Context:
                        f"AND end_date >= ? AND start_date <= ?", (*ids, s, e)):
             for day in labor.daterange(lv["start_date"], lv["end_date"]):
                 self.leaves[(lv["employee_id"], day.isoformat())] = lv
+        self.ot = {(r["employee_id"], r["item"]): r for r in db.q(
+            f"SELECT * FROM ot_overrides WHERE employee_id IN ({marks}) AND item BETWEEN ? AND ?", (*ids, s, e))}
         pins = [p for x in self.employees for p in punch_pins(x)]
         self.punches = {}
         self.sources = {}
@@ -319,7 +321,7 @@ def weekly_excess(emp, days, s, period_start, period_end):
             for k in range(7):
                 r = by_date.get((day - timedelta(days=6 - k)).isoformat())
                 if r:
-                    mins += r["on_shift"] - r["excess"]
+                    mins += r["on_shift"] - r.get("excess_system", r["excess"])
             ex = max(0, mins - week_cap_minutes(emp, day, s))
             if ex:
                 out.append({"week_end": day.isoformat(), "minutes": ex})
@@ -361,6 +363,16 @@ def _swap_rest_days(ctx, emp, days, now):
     return days
 
 
+def _apply_ot(ctx, emp, r):
+    """The management may set a day's overtime by hand. The system's own figure stays in `ot_system`."""
+    r["ot_system"], r["excess_system"] = r["ot"] + r["excess"], r["excess"]
+    o = ctx.ot.get((emp["id"], r["date"]))
+    if o and r["status"] != "not_employed":
+        r.update(ot=int(o["minutes"]), excess=0, ot_note=o["note"], ot_by=o["created_by"], ot_at=o["created_at"])
+        r["flags"].append("ot_edited")
+    return r
+
+
 def compute(employees, start, end, now=None):
     start, end = labor.d(start), labor.d(end)
     flex = bool(db.get_settings().get("flexible_rest_day"))
@@ -376,7 +388,7 @@ def compute(employees, start, end, now=None):
         days = [compute_day(ctx, emp, day, now) for day in labor.daterange(ctx.start, ctx.end)]
         if flex and not emp.get("attendance_exempt"):
             days = _swap_rest_days(ctx, emp, days, now)
-        out[emp["id"]] = [r for r in days if a <= r["date"] <= b]
+        out[emp["id"]] = [_apply_ot(ctx, emp, r) for r in days if a <= r["date"] <= b]
     return out
 
 

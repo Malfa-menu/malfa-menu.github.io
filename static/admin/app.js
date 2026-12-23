@@ -980,7 +980,7 @@
           h("div", { class: sm.absent ? "bad" : "" }, h("b", { text: sm.absent }), h("span", { text: "غياب" })),
           h("div", { class: sm.late ? "warn" : "" }, h("b", { text: hm(sm.late) }), h("span", { text: `تأخير في ${sm.late_days} يوم` })),
           h("div", null, h("b", { text: hm(sm.early) }), h("span", { text: "خروج مبكر" })),
-          h("div", null, h("b", { text: hm(sm.ot) }), h("span", { text: "أوفر تايم" })),
+          h("div", null, h("b", { text: hm(sm.ot + (sm.excess || 0)) }), h("span", { text: "أوفر تايم" })),
           h("div", { class: sm.missing_punch ? "warn" : "" }, h("b", { text: sm.missing_punch }), h("span", { text: "بصمة ناقصة" }))));
         const tb = h("tbody");
         for (const r of e.days.slice().reverse()) tb.appendChild(attRow(e, r, false));
@@ -1004,9 +1004,26 @@
       h("td", { class: "tnum", text: r.worked ? hm(r.worked) : "—" }),
       h("td", { class: "tnum", style: { color: r.late ? "var(--orange)" : "" }, text: r.late ? hm(r.late) : "—" }),
       h("td", { class: "tnum", text: r.early ? hm(r.early) : "—" }),
-      h("td", { class: "tnum", style: { color: r.ot ? "var(--blue)" : "" }, text: r.ot ? hm(r.ot) : "—" }),
+      h("td", { class: "tnum" }, h("span", { style: { color: r.ot + (r.excess || 0) ? "var(--blue-text)" : "" }, text: r.ot + (r.excess || 0) ? hm(r.ot + (r.excess || 0)) : "—" }),
+        r.flags.includes("ot_edited") ? h("div", { class: "edited-tag", text: "معدّل" }) : null),
       h("td", null, dayStatus(r), r.note ? h("div", { class: "small muted", text: r.note }) : null));
   }
+
+  // Hours and minutes as two small boxes, the way the schedule and the board read them.
+  function hmInput(mins, label, onInput) {
+    const box = (max, unit, name) => { const el = h("input", { type: "number", min: "0", max: String(max), step: "1", inputmode: "numeric", "aria-label": `${label}، ${name}`, onfocus: (ev) => ev.target.select() });
+      return [el, h("span", { text: unit })]; };
+    const [hh, hu] = box(400, "س", "ساعات"), [mm, mu] = box(59, "د", "دقايق");
+    const num = (el) => Math.max(0, Math.round(Number(el.value) || 0));
+    const get = () => num(hh) * 60 + num(mm);
+    const set = (v) => { v = Math.round(v || 0); hh.value = Math.floor(v / 60); mm.value = v % 60; };
+    set(mins);
+    if (onInput) [hh, mm].forEach((x) => x.addEventListener("input", () => onInput(get())));
+    return { el: h("div", { class: "hm-in", dir: "rtl" }, hh, hu, mm, mu), get, set, focus: () => hh.focus() };
+  }
+  const OT_KIND = { rest_day: "داوم يوم راحته", holiday: "داوم في إجازة رسمية", cover: "تغطية بدل زميل", after_shift: "بقى بعد الشفت", over_cap: "ساعات فوق الحد اليومي", week: "ساعات فوق الحد الأسبوعي", manual: "أضفته يدويًا" };
+  const otDayName = (x) => (x.key.startsWith("week:") ? `الأسبوع المنتهي ${date(x.key.slice(5), { day: "numeric", month: "long" })}` : dayShort(x.key));
+  const otDayInfo = (x) => [OT_KIND[x.kind] || "", x.in ? `${time(x.in)} – ${x.out ? time(x.out) : "ما بصم خروج"}` : ""].filter(Boolean).join("، ");
 
   function dayDetail(e, r) {
     let dlg;
@@ -1055,6 +1072,18 @@
         excused || r.flags.includes("confirmed") ? h("button", { class: "btn ghost", text: "إلغاء", onclick: async () => {
           done("تم الإلغاء", await api("POST", "/api/admin/attendance/override", { employee_id: e.employee_id, date: r.date, status: "clear" }));
         } }) : null));
+    if (!isSup() && !["not_employed", "upcoming"].includes(r.status)) {
+      const otNow = r.ot + (r.excess || 0), otEdited = r.flags.includes("ot_edited");
+      const ot = hmInput(otNow, "أوفر تايم اليوم"), otNote = input("otnote", r.ot_note || "", { placeholder: "السبب (اختياري)" });
+      const save = async (minutes) => {
+        const res = await api("PUT", "/api/admin/attendance/overtime", { employee_id: e.employee_id, date: r.date, minutes, note: otNote.value });
+        done(res.total_fixed ? "انحفظ، بس مجموع الأوفر تايم مثبّت يدويًا في المسير وهو اللي ينحسب" : "انحفظ الأوفر تايم", res);
+      };
+      body.append(h("h3", { style: { margin: "1.2rem 0 .3rem" }, text: "أوفر تايم هذا اليوم" }),
+        h("p", { class: "small muted", text: `حساب النظام ${hm(r.ot_system)}. تقدر تزيده أو تنقصه أو تخليه صفر.` }),
+        h("div", { class: "btn-row" }, ot.el, otNote, h("button", { class: "btn", text: "حفظ", onclick: () => save(ot.get()) }),
+          otEdited ? h("button", { class: "btn ghost", text: "رجّع حساب النظام", onclick: () => save(null) }) : null));
+    }
     dlg = modal(`${e.name}، ${dayShort(r.date)}`, body, [{ label: "إغلاق" }]).dlg;
   }
 
@@ -1289,7 +1318,7 @@
 
   async function pageRun(id) {
     let r = await api("GET", `/api/admin/payroll/runs/${id}`);
-    if (r.status === "draft" && r.lines.some((l) => l.system_net === undefined)) {   // a draft from before edits existed
+    if (r.status === "draft" && r.lines.some((l) => l.ot_items === undefined)) {   // a draft from before edits existed
       await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end });
       r = await api("GET", `/api/admin/payroll/runs/${id}`);
     }
@@ -1343,7 +1372,7 @@
     const adjBody = h("tbody");
     const recompute = async () => { await api("POST", "/api/admin/payroll/compute", { cycle_end: r.cycle_end }); route(); };
     for (const l of L) {
-      const undo = async (field) => { await api("PUT", `/api/admin/payroll/runs/${r.id}/lines/${l.employee_id}`, { overrides: { [field]: null } }); toast("رجع حساب النظام"); route(); };
+      const undo = async (field) => { await api("PUT", `/api/admin/payroll/runs/${r.id}/lines/${l.employee_id}`, field === "ot" ? { ot_reset: true } : { overrides: { [field]: null } }); toast("رجع حساب النظام"); route(); };
       for (const e of l.edits || []) {
         adjBody.appendChild(h("tr", null, h("td", null, h("b", { text: l.name_ar })), h("td", { text: e.label }),
           h("td", null, sar(e.value), h("div", { class: "small muted" }, "حساب النظام ", sar(e.system))), h("td", { text: e.note || "—" }),
@@ -1466,12 +1495,87 @@
       FIELDS.push(st);
       return row;
     }
-    const sysDays = editOf.earned ? editOf.earned.system_qty : l.employed_days, sysAbs = editOf.absent ? editOf.absent.system_qty : l.absent_days,
-      sysOt = editOf.ot ? editOf.ot.system_qty : r2(l.ot_minutes / 60);
+    // Overtime: the total, and under it every day the system counted. Change either one; the days add up to the total.
+    function otBlock() {
+      const days = (l.ot_items || []).map((x) => Object.assign({}, x));
+      const was = editOf.ot;
+      const system = l.ot_system_minutes === undefined ? l.ot_minutes : l.ot_system_minutes;
+      const st = { field: "ot", sign: 1, touched: false, mode: !was ? "system" : was.by_day ? "days" : was.qty != null ? "total" : "amount" };
+      const amount = inp(l.ot_pay, "أوفر تايم، المبلغ");
+      const sysPay = was ? was.system : l.ot_pay;
+      const sum = () => days.reduce((s, x) => s + x.minutes, 0);
+      const pay = (m) => r2(m / 60 * l.ot_rate);
+      const tot = hmInput(l.ot_minutes, "مجموع الأوفر تايم", (m) => { st.mode = m === system && !days.some((x) => x.edited) ? "system" : "total"; amount.value = pay(m); changed(); });
+      const hint = h("div", { class: "pe-hint" });
+      const back = h("button", { type: "button", class: "back-sys", onclick: () => { st.mode = "system"; for (const x of days) { x.minutes = x.system; x.edited = false; } drawDays(); tot.set(system); amount.value = sysPay; changed(); } });
+      const list = h("div", { class: "ot-days" });
+      const count = h("span");
+      const row = h("div", { class: "pe-row pe-ot" }, h("div", { class: "pe-label" }, h("span", { text: "أوفر تايم" }), hint), tot.el,
+        h("label", { class: "pe-amt" }, h("span", { class: "sign", text: "+" }), amount));
+      function changed() { st.touched = true; paint(); }
+      function paint() {
+        row.classList.toggle("changed", st.mode !== "system");
+        clear(hint);
+        back.textContent = `حساب النظام ${hm(system)} (${money(sysPay)})، رجّعه`;
+        hint.append(st.mode === "system" ? `الساعة بـ ${money(l.ot_rate)}` : back);
+        list.classList.toggle("off", st.mode === "total" || st.mode === "amount");
+        count.textContent = st.mode === "total" || st.mode === "amount" ? "كتبت المجموع بنفسك، فالأيام ما تنحسب لين تعدّل واحد منها" : `${plural(days.filter((x) => !x.gone).length, "يوم واحد", "يومين", "أيام", "يوم")} فيها أوفر تايم، اضغط تعدّل كل يوم لحاله`;
+        total();
+      }
+      function dayRow(x) {
+        const sub = h("div", { class: "pe-hint" });
+        const el = h("div", { class: "pe-row" });
+        const set = (m, edited) => { x.minutes = m; x.edited = edited; st.mode = days.some((d) => d.edited) ? "days" : "system"; tot.set(sum()); amount.value = st.mode === "system" ? sysPay : pay(sum()); draw(); changed(); };
+        const box = hmInput(x.minutes, otDayName(x), (m) => set(m, m !== x.system || x.kind === "manual"));
+        function draw() {
+          el.classList.toggle("changed", !!x.edited);
+          clear(sub).append(otDayInfo(x), " ",
+            x.edited && x.kind !== "manual" ? h("button", { type: "button", class: "back-sys", text: `حساب النظام ${hm(x.system)}، رجّعه`, onclick: () => { box.set(x.system); set(x.system, false); } })
+              : x.kind === "manual" ? h("button", { type: "button", class: "back-sys", text: "احذفه", onclick: () => { x.gone = true; el.remove(); set(0, false); } })
+                : x.minutes ? h("button", { type: "button", class: "back-sys", text: "لا تحسبه", onclick: () => { box.set(0); set(0, true); } }) : "");
+        }
+        el.append(h("div", { class: "pe-label" }, h("span", { text: otDayName(x) }), sub), box.el);
+        x.box = box; draw();
+        return el;
+      }
+      const add = h("input", { type: "date", min: l.cycle_start, max: l.cycle_end, "aria-label": "إضافة يوم أوفر تايم" });
+      add.addEventListener("change", () => {
+        const key = add.value;
+        if (!key || key < l.cycle_start || key > l.cycle_end) return;
+        let x = days.find((d) => d.key === key);
+        if (x && x.gone) { x.gone = false; x.edited = true; drawDays(); }
+        if (!x) { x = { key, kind: "manual", system: 0, minutes: 0, edited: true }; days.push(x); days.sort((a, b) => (a.key < b.key ? -1 : 1)); drawDays(); }
+        add.value = ""; x.box.focus();
+      });
+      const addRow = h("label", { class: "pe-row ot-add" }, h("div", { class: "pe-label" }, h("span", { text: "إضافة يوم ما حسبه النظام" })), add);
+      function drawDays() { clear(list).append(...days.filter((x) => !x.gone).map(dayRow), addRow); }
+      amount.addEventListener("input", () => { st.mode = "amount"; changed(); });
+      drawDays();
+      const det = h("details", { class: "ot-box" }, h("summary", null, count), list);
+      if (was && was.by_day) det.open = true;
+      st.amount = amount; st.paint = paint;
+      st.put = (send, noteChanged) => {
+        if (!st.touched && !(noteChanged && st.mode !== "system")) return;
+        if (st.mode === "system") { send.ot_reset = true; return; }
+        if (st.mode === "days") {
+          send.overrides.ot = null;
+          send.ot_items = {};
+          for (const x of days) {
+            const before = (l.ot_items || []).find((d) => d.key === x.key);
+            if (x.edited || (before && before.edited)) send.ot_items[x.key] = x.edited ? x.minutes : null;
+          }
+          return;
+        }
+        send.overrides.ot = st.mode === "amount" ? { amount: r2(val(amount)) } : { qty: tot.get() / 60 };
+      };
+      FIELDS.push(st);
+      return [row, det];
+    }
+    const sysDays = editOf.earned ? editOf.earned.system_qty : l.employed_days, sysAbs = editOf.absent ? editOf.absent.system_qty : l.absent_days;
     const earnRows = [
       line("earned", "المستحق عن الدورة", l.earned, { sign: 1, unit: "يوم", qty: l.employed_days, sysQty: sysDays, hint: `إجمالي الراتب ${money(l.gross)}`,
         rate: (q) => (q >= l.cycle_days ? l.gross : Math.max(0, l.gross - l.gross / Number(S.meta.settings.day_divisor) * (l.cycle_days - q))) }),
-      line("ot", "أوفر تايم", l.ot_pay, { sign: 1, unit: "ساعة", qty: r2(l.ot_minutes / 60), sysQty: sysOt, hint: `الساعة بـ ${money(l.ot_rate)}`, rate: (q) => q * l.ot_rate })];
+      ...otBlock()];
     const dedRows = [
       line("absent", "غياب", l.absent_deduction, { sign: -1, unit: "يوم", qty: l.absent_days, sysQty: sysAbs, hint: `اليوم بـ ${money(l.daily_wage)}`, rate: (q) => q * l.gross / Number(S.meta.settings.day_divisor) }),
       line("late", "تأخير وخروج مبكر", l.late_deduction, { sign: -1, hint: l.late_minutes + l.early_minutes && !editOf.late ? hm(l.late_minutes + l.early_minutes) : null }),
@@ -1542,6 +1646,7 @@
       const send = { overrides: {}, note: reason.value.trim() };
       const noteChanged = reason.value.trim() !== wasReason;
       for (const f of FIELDS) {
+        if (f.put) { f.put(send, noteChanged); continue; }
         if (!f.touched && !(noteChanged && f.mode !== "system")) continue;
         send.overrides[f.field] = f.mode === "system" ? null : f.mode === "qty" ? { qty: val(f.qty) } : { amount: r2(val(f.amount)) };
       }
@@ -1553,7 +1658,7 @@
         }
         send.items = ITEMS.map((it) => ({ id: it.id, kind: it.kind, category: it.category, note: it.note.value.trim(), amount: r2(val(it.amount)), reference: it.ref && !it.ref.classList.contains("hidden") ? it.ref.value.trim() : "" }));
       }
-      if (!Object.keys(send.overrides).length && !send.items) return;
+      if (!Object.keys(send.overrides).length && !send.items && !send.ot_items && !send.ot_reset) return;
       const d = await api("PUT", `/api/admin/payroll/runs/${r.id}/lines/${l.employee_id}`, send);
       toast(`انحفظ. صافي ${l.name_ar} ${money(d.line.net)}`); route();
     } }, { label: "إلغاء" }]);
@@ -1582,6 +1687,8 @@
     modal(`${l.name_ar}، تفاصيل الراتب`, h("div", null,
       l.warnings.length ? h("ul", { class: "warn-list" }, l.warnings.map((w) => h("li", { text: w }))) : null,
       h("table", { class: "line-detail" }, h("tbody", null, rows)),
+      (l.ot_items || []).length ? h("details", { class: "ot-box ro" }, h("summary", { text: `أيام الأوفر تايم (${l.ot_items.length})` }), h("div", { class: "ot-days" }, l.ot_items.map((x) =>
+        h("div", { class: "pe-row" }, h("div", { class: "pe-label" }, h("span", { text: otDayName(x) }), h("div", { class: "pe-hint", text: otDayInfo(x) + (x.edited ? `، حساب النظام ${hm(x.system)}${x.note ? ` (${x.note})` : ""}` : "") })), h("b", { class: "tnum", text: hm(x.minutes) }), x.edited ? h("span", { class: "edited-tag", text: "معدّل" }) : null)))) : null,
       (l.edits || []).length ? h("ul", { class: "small muted", style: { paddingInlineStart: "18px" } }, l.edits.map((e) => h("li", { text: `${e.label}: حساب النظام ${money(e.system)}، والمعتمد ${money(e.value)}${e.note ? ` (${e.note})` : ""}` }))) : null,
       h("p", { class: "small muted", text: `حضور ${l.attendance.present} يوم، تأخير في ${l.attendance.late_days} يوم، داوم ${l.attendance.off_worked} يوم راحة.` })),
     [{ label: "إغلاق" }]);
