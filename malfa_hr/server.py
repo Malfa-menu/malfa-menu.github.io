@@ -110,6 +110,14 @@ def authenticate(req, auth, path):
             raise HTTPError(401, "bad token")
 
 
+def file_version(url):
+    try:
+        st = os.stat(os.path.join(STATIC, url.decode()[len("/static/"):]))
+    except OSError:
+        return b"0"
+    return f"{int(st.st_mtime):x}{st.st_size:x}".encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "MalfaHR/1.0"
     sys_version = ""
@@ -141,9 +149,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            raise HTTPError(400, "Content-Length")
+            raise HTTPError(400, "Content-Length") from None
         if n < 0 or n > limit:
-            raise HTTPError(413, "الطلب كبير جدًا")
+            raise HTTPError(413, "الطلب كبير جدًا | The request is too large")
         return self.rfile.read(n) if n else b""
 
     def _chunked(self, limit):
@@ -153,13 +161,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 size = int(line.split(b";")[0].strip() or b"0", 16)
             except ValueError:
-                raise HTTPError(400, "bad chunk")
+                raise HTTPError(400, "bad chunk") from None
             if size == 0:
                 while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
                     pass
                 return bytes(out)
             if len(out) + size > limit:
-                raise HTTPError(413, "الطلب كبير جدًا")
+                raise HTTPError(413, "الطلب كبير جدًا | The request is too large")
             out += self.rfile.read(size)
             self.rfile.readline(8)
 
@@ -209,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, "Not found", "text/plain")
             if path.startswith("/api/"):
                 return self.api(method, path, parts.query)
-            return self.static(path)
+            return self.static(path, versioned=parts.query.startswith("v="))
         except HTTPError as e:
             self._send(e.status, json.dumps({"error": e.message}, ensure_ascii=False), "application/json; charset=utf-8")
         except (BrokenPipeError, ConnectionResetError):
@@ -217,19 +225,19 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             traceback.print_exc()
             try:
-                self._send(500, json.dumps({"error": "خطأ في الخادم"}, ensure_ascii=False), "application/json; charset=utf-8")
+                self._send(500, json.dumps({"error": "خطأ في الخادم | Server error"}, ensure_ascii=False), "application/json; charset=utf-8")
             except Exception:
                 pass
 
     def api(self, method, path, query):
         fn, auth, params = match(method, path)
         if fn is None:
-            raise HTTPError(405 if params else 404, "غير موجود")
+            raise HTTPError(405 if params else 404, "غير موجود | Not found")
         body = self._body() if method in ("POST", "PUT", "DELETE") else b""
         req = Req(method, path, query, self.headers, body, self.client_ip())
         req.params = params
         if method != "GET" and auth != "bridge" and self.headers.get("X-Requested-With") != "malfa":
-            raise HTTPError(403, "طلب مرفوض")
+            raise HTTPError(403, "طلب مرفوض | Request refused")
         authenticate(req, auth, path)
         try:
             res = fn(req)
@@ -237,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(ex, HTTPError):
                 raise
             traceback.print_exc()
-            raise HTTPError(400, "طلب غير صالح")
+            raise HTTPError(400, "طلب غير صالح | Invalid request") from None
         if isinstance(res, Response):
             extra = dict(res.headers)
             extra["Cache-Control"] = "no-store"
@@ -245,13 +253,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, json.dumps(res, ensure_ascii=False, default=str), "application/json; charset=utf-8",
                    {"Cache-Control": "no-store"}, req.set_cookies)
 
-    def static(self, path):
+    def static(self, path, versioned=False):
         if path in ("/", "/index.html", "/admin", "/admin/"):
             # Phone location (punching from the employee site) only works on https. When the host's proxy says the page
             # came over plain http, send the browser to the https address. Device traffic (/iclock) is never redirected.
             host = self.headers.get("Host") or ""
             if (self.headers.get("X-Forwarded-Proto") or "").lower() == "http" and re.fullmatch(r"[A-Za-z0-9.\-]+(:\d+)?", host) \
-                    and not host.split(":")[0] in ("localhost", "127.0.0.1"):
+                    and host.split(":")[0] not in ("localhost", "127.0.0.1"):
                 return self._send(302, "", "text/plain", {"Location": f"https://{host.split(':')[0]}{path}", "Cache-Control": "no-store"})
         if path in ("/", "/index.html"):
             rel = "portal/index.html"
@@ -269,7 +277,11 @@ class Handler(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         with open(full, "rb") as fh:
             data = fh.read()
-        cache = "no-cache" if full.endswith(".html") else "public, max-age=300"
+        cache = "public, max-age=31536000, immutable" if versioned else "public, max-age=300"
+        if full.endswith(".html"):
+            # Each file's address carries its version, so after an update a phone never mixes old and new files.
+            cache = "no-cache"
+            data = re.sub(rb'"(/static/[^"?]+\.(?:js|css))"', lambda m: b'"' + m[1] + b"?v=" + file_version(m[1]) + b'"', data)
         self._send(200, data, ctype, {"Cache-Control": cache})
 
 

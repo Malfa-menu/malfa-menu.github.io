@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -1084,3 +1085,34 @@ class TCOvertimeDays(Base):
         self.assertEqual(d["summary"]["ot"], 540)
         self.assertNotIn("ot_note", json.dumps(d))
         self.assertNotIn("ot_edited", json.dumps(d))
+
+
+class TDPages(Base):
+    """What a phone loads after an update, and requests with odd values."""
+    setUpClass = classmethod(T4Security.setUpClass.__func__)
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+
+    def test_pages(self):
+        base = f"http://127.0.0.1:{self.port}"
+        for page in ("/", "/admin"):
+            with urllib.request.urlopen(base + page) as r:
+                html = r.read().decode()
+                self.assertEqual(r.headers["Cache-Control"], "no-cache")
+            links = re.findall(r'"(/static/[^"]+\.(?:js|css)(?:\?[^"]*)?)"', html)
+            self.assertEqual(len(links), 4)
+            for link in links:      # every file is asked for by version, so old and new files never mix
+                self.assertRegex(link, r"\?v=[0-9a-f]+$")
+                with urllib.request.urlopen(base + link) as r:
+                    self.assertIn("immutable", r.headers["Cache-Control"])
+        # Safari gives a flex child with a 0% basis no height inside a max-height sheet: the form would vanish on iPhone.
+        with open(os.path.join(ROOT, "static", "shared", "ui.css"), encoding="utf-8") as fh:
+            rule = re.search(r"\.dlg-body \{([^}]*)\}", fh.read()).group(1)
+        self.assertIn("flex: 1 1 auto", rule)
+
+    def test_odd_values(self):
+        call = self.admin.call
+        self.assertEqual(call("GET", "/api/admin/employees/abc")[0], 404)
+        self.assertEqual(call("GET", "/api/admin/payroll/runs/1.5")[0], 404)
+        for method, path, body in (("POST", "/api/admin/shifts", {"name": "x", "day_overrides": "x"}), ("POST", "/api/admin/import/punches", {"file": 5}),
+                                   ("POST", "/api/admin/roster", {"employee_id": 1, "dates": True})):
+            self.assertIn(call(method, path, body)[0], (400, 404), path)

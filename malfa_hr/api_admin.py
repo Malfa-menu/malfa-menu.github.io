@@ -7,7 +7,7 @@ import secrets
 from datetime import timedelta
 
 from . import adms, attendance, db, importers, labor, payroll, security
-from .web import HTTPError, Response, choice, hhmm, iso, num, route, s
+from .web import HTTPError, Response, choice, hhmm, iso, num, obj, route, s
 
 EMP_FIELDS_TEXT = ["emp_no", "device_pin", "name_ar", "name_en", "nationality", "id_number", "phone", "email",
                    "job_title", "department", "iban", "bank", "notes", "end_reason"]
@@ -82,6 +82,8 @@ def _magic_ok(raw, ext):
 def save_upload(f):
     if not f:
         return None, None
+    if not isinstance(f, dict):
+        raise HTTPError(400, "الملف غير صالح | Invalid file")
     name = str(f.get("name") or "file")
     ext = os.path.splitext(name)[1].lower()
     if ext not in ALLOWED_UPLOADS:
@@ -89,7 +91,7 @@ def save_upload(f):
     try:
         raw = base64.b64decode(f.get("data") or "", validate=False)
     except ValueError:
-        raise HTTPError(400, "الملف غير صالح | Invalid file")
+        raise HTTPError(400, "الملف غير صالح | Invalid file") from None
     if len(raw) > MAX_UPLOAD:
         raise HTTPError(400, "حجم الملف أكبر من 6 ميجا | File is larger than 6 MB")
     if not _magic_ok(raw, ext):
@@ -643,7 +645,7 @@ def shifts_list(req):
 
 def read_shift(b):
     ov = {}
-    for k, v in (b.get("day_overrides") or {}).items():
+    for k, v in obj(b, "day_overrides").items():
         if str(k) in [str(i) for i in range(7)] and isinstance(v, dict):
             o = {}
             if v.get("start_time"):
@@ -652,7 +654,7 @@ def read_shift(b):
                 o["end_time"] = hhmm(v["end_time"], "end_time")
             if o:
                 ov[str(k)] = o
-    r = b.get("ramadan") or {}
+    r = obj(b, "ramadan")
     if isinstance(r, dict) and r.get("start_time") and r.get("end_time"):
         ov["ramadan"] = {"start_time": hhmm(r["start_time"], "ramadan_start"), "end_time": hhmm(r["end_time"], "ramadan_end")}
     color = s(b, "color", max_len=9) or "#8E8E93"
@@ -733,7 +735,7 @@ def roster_set(req):
     eid = int(num(b, "employee_id", True))
     get_emp(eid)
     dates = b.get("dates") or [b.get("date")]
-    if len(dates) > 93:
+    if not isinstance(dates, list) or len(dates) > 93:
         raise HTTPError(400, "أقصى مدة 93 يوم")
     sid = b.get("shift_id")
     mode = b.get("mode", "set")  # set | default
@@ -915,17 +917,17 @@ def attendance_request_file(req):
 @route("POST", "/api/admin/import/punches", "admin")
 def import_punches(req):
     b = req.json()
-    f = b.get("file") or {}
+    f = obj(b, "file")
     try:
         raw = base64.b64decode(f.get("data") or "")
     except ValueError:
-        raise HTTPError(400, "الملف غير صالح")
+        raise HTTPError(400, "الملف غير صالح") from None
     if not raw or len(raw) > 10 * 1024 * 1024:
         raise HTTPError(400, "الملف فاضي أو أكبر من 10 ميجا")
     try:
         rows, bad = importers.parse_file(f.get("name"), raw, b.get("date_order", "dmy"))
     except Exception as ex:  # malformed files
-        raise HTTPError(400, f"ما قدرت أقرأ الملف: {ex.__class__.__name__}")
+        raise HTTPError(400, f"ما قدرت أقرأ الملف: {ex.__class__.__name__}") from None
     if not rows:
         raise HTTPError(400, "ما لقيت بصمات في الملف. تأكد إنه ملف حضور من الجهاز أو من برنامج ZKTime")
     pins = sorted({r["pin"] for r in rows})
@@ -1002,7 +1004,7 @@ def device_command(req):
     try:
         cid = adms.queue_command(dev["sn"], b.get("action"), emp)
     except ValueError as ex:
-        raise HTTPError(400, str(ex))
+        raise HTTPError(400, str(ex)) from None
     db.audit(actor(req), "device.command", "device", dev["sn"], {"action": b.get("action")})
     return {"ok": True, "id": cid}
 
@@ -1325,7 +1327,7 @@ def payroll_compute(req):
     try:
         rid = payroll.compute_run(iso(b, "cycle_end", True), actor(req))
     except payroll.PayrollError as ex:
-        raise HTTPError(400, str(ex))
+        raise HTTPError(400, str(ex)) from None
     return {"ok": True, "id": rid}
 
 
@@ -1355,7 +1357,7 @@ def payroll_action(req):
     try:
         fn()
     except payroll.PayrollError as ex:
-        raise HTTPError(400, str(ex))
+        raise HTTPError(400, str(ex)) from None
     return {"ok": True}
 
 
@@ -1391,9 +1393,7 @@ def payroll_edit_line(req):
     """The owner's changes to one employee's pay: system figures replaced by hand, plus additions and deductions."""
     b = req.json()
     rid, eid = int(req.params["rid"]), int(req.params["eid"])
-    raw = b.get("overrides") or {}
-    if not isinstance(raw, dict):
-        raise HTTPError(400, "البيانات المرسلة غير صالحة")
+    raw = obj(b, "overrides")
     overrides = {}
     for field, o in raw.items():
         rule = payroll.OVERRIDABLE.get(field)
@@ -1436,7 +1436,7 @@ def payroll_edit_line(req):
     try:
         line = payroll.save_line(rid, eid, overrides, items, s(b, "note", max_len=200), actor(req), ot_items, b.get("ot_reset") is True)
     except payroll.PayrollError as ex:
-        raise HTTPError(400, str(ex))
+        raise HTTPError(400, str(ex)) from None
     return {"ok": True, "line": line}
 
 

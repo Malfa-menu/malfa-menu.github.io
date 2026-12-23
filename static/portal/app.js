@@ -33,7 +33,7 @@
     leave_title: ["طلب إجازة", "Request leave"], advance_title: ["طلب سلفة", "Request an advance"],
     type: ["النوع", "Type"], from: ["من", "From"], to: ["إلى", "To"], reason: ["السبب", "Reason"], optional: ["اختياري", "Optional"],
     attach_report: ["إرفاق التقرير الطبي", "Attach the medical report"], attach_file: ["إرفاق ملف", "Attach a file"],
-    sick_hint: ["التقرير الطبي مطلوب للإجازة المرضية. صوّره بالكاميرا، أو اختر الصورة أو ملف PDF من جوالك.", "A medical report is required for sick leave. Take a photo, or choose a photo or PDF from your phone."],
+    sick_hint: ["أرفق التقرير الطبي: صوّره بالكاميرا، أو اختر الصورة أو ملف PDF من جوالك. الطلب بدون تقرير ممكن ينرفض.", "Attach the medical report: take a photo, or choose a photo or PDF from your phone. A request without it may be refused."],
     amount: ["المبلغ", "Amount"], months: ["السداد على", "Repay over"], months_n: ["{0} أشهر", "{0} months"], month_1: ["شهر واحد", "1 month"], month_2: ["شهرين", "2 months"],
     months_11: ["{0} شهر", "{0} months"],
     consent: ["أوافق على حسم الأقساط من راتبي", "Deduct the installments from my salary"],
