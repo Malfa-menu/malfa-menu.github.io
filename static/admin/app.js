@@ -81,6 +81,7 @@
   const SITE = () => location.origin;
   const enTime = (ts) => time(ts).replace("م", "PM").replace("ص", "AM");
   // A ready message in the employee's own language.
+  const waAny = (phone, text) => waLink(phone, text) || `https://wa.me/?text=${encodeURIComponent(text)}`;      // no number: WhatsApp asks whom to send it to
   const tell = (e, ar, en) => waLink(e.phone, e.lang === "en" ? en : ar);
 
   // The page stays as it is while the new one loads. Under 400 ms nothing moves; after that a thin line shows it is working.
@@ -664,16 +665,16 @@
       } }, { label: "إلغاء" }], { wide: true });
   }
 
-  // The link carries his number, so he only types the PIN.
+  // The link carries his number and the language of the message, so he only types the PIN.
   function pinMessage(e, pin, lang) {
-    const link = `${location.origin}/#id=${encodeURIComponent(e.emp_no)}`;
+    const link = `${location.origin}/#id=${encodeURIComponent(e.emp_no)}${lang === "en" ? "&en" : ""}`;
     return lang === "en" ? `Hi ${(e.name_en || e.name_ar).split(" ")[0]}, here is your sign-in for the Malfa staff site:\n${link}\n\nEmployee no.: ${e.emp_no}\nTemporary PIN: ${pin}\n\nOpen the link and type the PIN, then choose your own. Do not share it.`
       : `أهلًا ${short(e.name_ar)}، هذا دخولك لموقع موظفي ملفى:\n${link}\n\nرقم الموظف: ${e.emp_no}\nالرمز المؤقت: ${pin}\n\nافتح الرابط واكتب الرمز، وبعدها اختر رمزك بنفسك. لا ترسله لأحد.`;
   }
 
   // After adding someone: everything needed before their first shift, in one place.
   function onboarding(e, r) {
-    const msg = pinMessage(e, r.pin, e.lang), wa = waLink(e.phone, msg), phone = S.meta.settings.mobile_punch && e.mobile_punch;
+    const msg = pinMessage(e, r.pin, e.lang), wa = waAny(e.phone, msg), phone = S.meta.settings.mobile_punch && e.mobile_punch;
     const step = (title, text, ...acts) => h("li", { class: "need" }, h("div", { class: "need-open" }, h("span", { class: "need-text" }, h("b", { text: title }), h("small", null, text))), acts);
     const push = (dv) => small(`أضفه في ${dv.name}`, async () => { await api("POST", `/api/admin/devices/${dv.id}/command`, { action: "push_user", employee_id: e.id }); toast("انرسل للجهاز، بيظهر فيه خلال دقيقة"); });
     modal(`${e.name_ar} جاهز`, h("div", null, h("div", { class: "needs" }, h("ul", null,
@@ -686,16 +687,25 @@
 
   // His number and PIN, ready to send: WhatsApp or SMS opens on his own chat with the message written.
   function showPin(e, pin) {
-    const out = h("p", { class: "msg-preview" }), acts = h("div", { class: "btn-row" });
-    const draw = (lang) => {
-      const msg = pinMessage(e, pin, lang), wa = waLink(e.phone, msg), to = tel(e.phone);
+    const out = h("p", { class: "msg-preview" }), acts = h("div", { class: "btn-row" }), num = h("div"); let lang = e.lang === "en" ? "en" : "ar";
+    const draw = () => {
+      const msg = pinMessage(e, pin, lang), to = tel(e.phone);
       out.textContent = msg; out.dir = lang === "en" ? "ltr" : "rtl";
-      clear(acts).append(...[wa ? h("a", { class: "btn primary", href: wa, target: "_blank", rel: "noopener", text: "أرسله بالواتساب" }) : null, to ? h("a", { class: "btn", href: `${to.replace("tel:", "sms:")}?&body=${encodeURIComponent(msg)}`, text: "رسالة SMS" }) : null,
+      clear(acts).append(...[h("a", { class: "btn primary", href: waAny(e.phone, msg), target: "_blank", rel: "noopener", text: "أرسله بالواتساب" }), to ? h("a", { class: "btn", href: `${to.replace("tel:", "sms:")}?&body=${encodeURIComponent(msg)}`, text: "رسالة SMS" }) : null,
         h("button", { type: "button", class: "btn", text: "نسخ", onclick: () => copy(msg) })].filter(Boolean));
     };
-    const lang = e.lang === "en" ? "en" : "ar"; draw(lang);
-    modal(`دخول ${short(e.name_ar)}`, h("div", null, e.phone ? null : h("p", { class: "warn-note", text: "ما له جوال مسجل. انسخ الرسالة وأرسلها له، أو أضف جواله من بياناته." }),
-      h("div", { class: "toolbar" }, tabs([["ar", "بالعربي"], ["en", "بالإنجليزي"]], lang, draw)), out, acts, h("p", { class: "group-note", text: "الرمز ما يظهر مرة ثانية. لو ضاع أرسل له غيره." })), [], { closeLabel: "تم" });
+    // No number saved: it can be typed here, and the chat opens on him from then on.
+    if (!e.phone) {
+      const inp = input("phone", "", { type: "tel", inputmode: "tel", dir: "ltr", placeholder: "05xxxxxxxx", autocomplete: "off" });
+      const save = async () => {
+        const v = inp.value.replace(/[٠-٩]/g, (c) => "٠١٢٣٤٥٦٧٨٩".indexOf(c)).replace(/[^\d+]/g, "");
+        if (v.replace(/\D/g, "").length < 9) return inp.focus();
+        await api("PUT", `/api/admin/employees/${e.id}`, { phone: v }); e.phone = v; clear(num); draw(); toast(`انحفظ جوال ${short(e.name_ar)}`);
+      };
+      num.append(h("div", { class: "phone-row" }, field("جواله، ما هو مسجل", inp), small("احفظ", save)), h("p", { class: "group-note", text: "بدون رقم، الواتساب يخليك تختاره من جهات اتصالك." }));
+    }
+    draw();
+    modal(`دخول ${short(e.name_ar)}`, h("div", null, h("div", { class: "toolbar" }, tabs([["ar", "بالعربي"], ["en", "بالإنجليزي"]], lang, (v) => { lang = v; draw(); })), out, num, acts, h("p", { class: "group-note", text: "الرمز ما يظهر مرة ثانية. لو ضاع أرسل له غيره." })), [], { closeLabel: "تم" });
   }
   // A new temporary PIN for one person. Whoever already uses the site is signed out by it, so that is asked first.
   async function sendLogin(e, after) {

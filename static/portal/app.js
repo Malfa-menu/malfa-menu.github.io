@@ -350,15 +350,16 @@
   }
 
   const setBalance = (l) => { S.balance = l.balance - (l.upcoming || 0); };
-  const SENT = /^#id=([\w.-]{1,40})$/;
+  const SENT = /^#id=([\w.-]{1,40})(&en)?$/;
   async function boot() {
     // One round trip instead of three: who I am, the leave types and the home page are asked for together.
     const first = !S.me && !(location.hash || "#/").replace("#/", "") ? api("GET", "/api/portal/home").catch(() => null) : null;
     const types = S.types ? null : api("GET", "/api/portal/leave-types").catch(() => null);
     // the link in the message from the management carries his number, so the sign-in opens with it filled in
-    const sent = SENT.exec(location.hash); if (sent) { store.set("mhr_no", sent[1]); history.replaceState(null, "", "#/"); }
+    const sent = SENT.exec(location.hash); if (sent) { store.set("mhr_no", sent[1]); if (sent[2]) { store.set("mhr_lang", "en"); lang = "en"; applyLang(); } history.replaceState(null, "", "#/"); }
     try { S.me = await api("GET", "/api/portal/me"); } catch (e) { return renderLogin(); }
     if (!store.get("mhr_lang") && S.me.lang !== lang) { lang = S.me.lang; applyLang(); }
+    else if (S.me.lang !== lang) api("POST", "/api/portal/lang", { lang }).catch(() => {});        // chosen before signing in: the notices follow it too
     if (S.me.must_change_pin) return renderNewPin();
     if (!S.me.privacy_ack) return renderPrivacy();
     shell();
