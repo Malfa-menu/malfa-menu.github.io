@@ -571,7 +571,7 @@
     const seg = tabs([["active", "الحاليين"], ["inactive", "منتهية خدمتهم"], ["all", "الكل"]], filter, (k) => { filter = k; draw(); });
     const view = h("div", null,
       head("الموظفين", null,
-        isSup() ? null : h("button", { class: "btn primary", text: "إضافة موظف", onclick: () => employeeForm() })),
+        isSup() ? null : h("div", { class: "btn-row" }, h("button", { class: "btn", text: "أرسل بيانات الدخول", onclick: () => loginsSheet().catch((er) => toast(er.message, true)) }), h("button", { class: "btn primary", text: "إضافة موظف", onclick: () => employeeForm() }))),
       h("div", { class: "toolbar" }, seg, search),
       h("div", { class: "table-wrap slim" }, h("table", null,
         h("thead", null, h("tr", null, cols.map((t) => h("th", { class: t === "الراتب الشهري" ? "end" : "", text: t })))), body)));
@@ -664,14 +664,16 @@
       } }, { label: "إلغاء" }], { wide: true });
   }
 
-  function pinMessage(name, empNo, pin, lang) {
-    return lang === "en" ? `Hi ${name}, this is your Malfa staff site: ${location.origin}/\nEmployee no.: ${empNo}\nTemporary PIN: ${pin}\nYou will choose your own PIN the first time you sign in.`
-      : `أهلًا ${name}، هذا دخولك لموقع موظفي ملفى: ${location.origin}/\nرقم الموظف: ${empNo}\nالرمز المؤقت: ${pin}\nأول ما تدخل تختار رمزك بنفسك.`;
+  // The link carries his number, so he only types the PIN.
+  function pinMessage(e, pin, lang) {
+    const link = `${location.origin}/#id=${encodeURIComponent(e.emp_no)}`;
+    return lang === "en" ? `Hi ${(e.name_en || e.name_ar).split(" ")[0]}, here is your sign-in for the Malfa staff site:\n${link}\n\nEmployee no.: ${e.emp_no}\nTemporary PIN: ${pin}\n\nOpen the link and type the PIN, then choose your own. Do not share it.`
+      : `أهلًا ${short(e.name_ar)}، هذا دخولك لموقع موظفي ملفى:\n${link}\n\nرقم الموظف: ${e.emp_no}\nالرمز المؤقت: ${pin}\n\nافتح الرابط واكتب الرمز، وبعدها اختر رمزك بنفسك. لا ترسله لأحد.`;
   }
 
   // After adding someone: everything needed before their first shift, in one place.
   function onboarding(e, r) {
-    const msg = pinMessage(e.lang === "en" ? e.name_en || e.name_ar : e.name_ar, e.emp_no, r.pin, e.lang), wa = waLink(e.phone, msg), phone = S.meta.settings.mobile_punch && e.mobile_punch;
+    const msg = pinMessage(e, r.pin, e.lang), wa = waLink(e.phone, msg), phone = S.meta.settings.mobile_punch && e.mobile_punch;
     const step = (title, text, ...acts) => h("li", { class: "need" }, h("div", { class: "need-open" }, h("span", { class: "need-text" }, h("b", { text: title }), h("small", null, text))), acts);
     const push = (dv) => small(`أضفه في ${dv.name}`, async () => { await api("POST", `/api/admin/devices/${dv.id}/command`, { action: "push_user", employee_id: e.id }); toast("انرسل للجهاز، بيظهر فيه خلال دقيقة"); });
     modal(`${e.name_ar} جاهز`, h("div", null, h("div", { class: "needs" }, h("ul", null,
@@ -682,13 +684,41 @@
     [{ label: "افتح ملفه", kind: "primary", run: () => { location.hash = `#/employees/${e.id}`; } }, { label: "تم" }], { guard: false });
   }
 
+  // His number and PIN, ready to send: WhatsApp or SMS opens on his own chat with the message written.
   function showPin(e, pin) {
-    const msg = pinMessage(e.lang === "en" ? e.name_en || e.name_ar : e.name_ar, e.emp_no, pin, e.lang), wa = waLink(e.phone, msg);
-    modal("رمز دخول جديد", h("div", null,
-      h("p", { text: `أرسله ${li(short(e.name_ar))}. أول ما يدخل يختار رمزه بنفسه.` }),
-      h("div", { class: "grid" }, h("div", { class: "check" }, "رقم الموظف", h("b", { class: "num", text: e.emp_no })), h("div", { class: "check" }, "الرمز", h("b", { class: "num pin", text: pin }))),
-      h("div", { class: "btn-row", style: { marginTop: "14px" } }, wa ? h("a", { class: "btn primary", href: wa, target: "_blank", rel: "noopener", text: "أرسله بالواتساب" }) : null, h("button", { type: "button", class: "btn", text: "نسخ الرسالة", onclick: () => copy(msg) })),
-      h("p", { class: "group-note", text: "الرمز ما يظهر مرة ثانية. لو ضاع أصدر غيره." })), [], { closeLabel: "تم" });
+    const out = h("p", { class: "msg-preview" }), acts = h("div", { class: "btn-row" });
+    const draw = (lang) => {
+      const msg = pinMessage(e, pin, lang), wa = waLink(e.phone, msg), to = tel(e.phone);
+      out.textContent = msg; out.dir = lang === "en" ? "ltr" : "rtl";
+      clear(acts).append(...[wa ? h("a", { class: "btn primary", href: wa, target: "_blank", rel: "noopener", text: "أرسله بالواتساب" }) : null, to ? h("a", { class: "btn", href: `${to.replace("tel:", "sms:")}?&body=${encodeURIComponent(msg)}`, text: "رسالة SMS" }) : null,
+        h("button", { type: "button", class: "btn", text: "نسخ", onclick: () => copy(msg) })].filter(Boolean));
+    };
+    const lang = e.lang === "en" ? "en" : "ar"; draw(lang);
+    modal(`دخول ${short(e.name_ar)}`, h("div", null, e.phone ? null : h("p", { class: "warn-note", text: "ما له جوال مسجل. انسخ الرسالة وأرسلها له، أو أضف جواله من بياناته." }),
+      h("div", { class: "toolbar" }, tabs([["ar", "بالعربي"], ["en", "بالإنجليزي"]], lang, draw)), out, acts, h("p", { class: "group-note", text: "الرمز ما يظهر مرة ثانية. لو ضاع أرسل له غيره." })), [], { closeLabel: "تم" });
+  }
+  // A new temporary PIN for one person. Whoever already uses the site is signed out by it, so that is asked first.
+  async function sendLogin(e, after) {
+    if (!e.must_change_pin && e.has_pin && !await U.confirmBox(`رمز جديد ${li(short(e.name_ar))}`, "هو يستخدم الموقع الحين. رمزه الحالي يتوقف ويطلع من جواله، ويدخل بالرمز الجديد.", "أصدر رمز")) return;
+    const r = await api("POST", `/api/admin/employees/${e.id}/reset-pin`);
+    Object.assign(e, { must_change_pin: 1, has_pin: true, pin_issued_at: `${U.isoToday()} 00:00:00` });
+    if (after) after();
+    showPin(e, r.pin);
+  }
+  // Everybody's sign-in in one list: who has not used the site yet comes first.
+  async function loginsSheet() {
+    const list = (await emps(true)).filter((e) => e.status === "active"), ul = h("ul"), lead = h("p", { class: "lead-in" });
+    const draw = () => {
+      const out = list.filter((e) => e.must_change_pin || !e.has_pin);
+      lead.textContent = out.length ? `${nEmp(out.length)} ${out.length === 1 ? "ما دخل" : "ما دخلوا"} الموقع للحين. اضغط أرسل، وتطلع لك رسالة فيها الرقم والرمز جاهزة للواتساب.` : "كل الموظفين دخلوا الموقع.";
+      clear(ul).append(...[...out, ...list.filter((e) => !out.includes(e))].map((e) => {
+        const waits = out.includes(e), send = () => sendLogin(e, draw);
+        return needRow({ text: e.name_ar, sub: [`رقمه ${e.emp_no}`, !waits ? "يستخدم الموقع" : e.pin_issued_at ? `طلع له رمز ${e.pin_issued_at.slice(0, 10) === U.isoToday() ? "اليوم" : dayWord(e.pin_issued_at.slice(0, 10))} وما دخل للحين` : "ما دخل للحين", e.phone ? "" : "ما له جوال مسجل"].filter(Boolean).join("، "),
+          act: small(!waits ? "رمز جديد" : e.pin_issued_at ? "أرسل غيره" : "أرسل", send, waits ? "" : "ghost") });
+      }));
+    };
+    draw();
+    modal("بيانات دخول الموظفين", h("div", null, lead, h("div", { class: "needs" }, ul)), [], { closeLabel: "تم" });
   }
 
   // ---------------------------------------------------- printable documents
@@ -802,7 +832,7 @@
     const st = e.settlement;
 
     const more = U.menu([
-      full ? { label: "رمز دخول جديد", run: async () => { if (await U.confirmBox("رمز دخول جديد", "الرمز القديم يتوقف، ويطلع من موقع الموظفين على جواله.", "أصدر رمز")) { try { showPin(e, (await api("POST", `/api/admin/employees/${e.id}/reset-pin`)).pin); } catch (er) { toast(er.message, true); } } } } : null,
+      full && e.status === "active" ? { label: "أرسل له رمز دخول جديد", run: () => sendLogin(e, () => route({ quiet: true })).catch((er) => toast(er.message, true)) } : null,
       full ? { label: "تعريف بالراتب", run: async () => { U.printNode(U.salaryDoc(await api("GET", `/api/admin/employees/${e.id}/certificate`))); } } : null,
       full ? { label: st ? "المخالصة" : "إنهاء الخدمة والمخالصة", run: () => settlementSheet(e).catch((er) => toast(er.message, true)), danger: !st } : null]);
     return h("div", null,
@@ -812,6 +842,7 @@
       h("div", { class: "btn-row" }, e.phone ? h("a", { class: "btn", href: tel(e.phone), text: "اتصل" }) : null, wa ? h("a", { class: "btn", href: wa, target: "_blank", rel: "noopener", text: "واتساب" }) : null,
         full ? h("button", { class: "btn", text: "عدّل بياناته", onclick: () => employeeForm(e) }) : null, more)),
       st ? h("div", { class: "said state-box" }, U.avatar(st.created_by_name || "م"), h("div", null, h("p", { class: "small muted", text: `اعتمد ${short(st.created_by_name || "")} مخالصته ${dayWord(st.created_at.slice(0, 10))}` }), h("p", { class: "said-text", text: `${money(st.total)} ر.س، ${st.paid_at ? "وانصرفت له" : `لازم تنصرف قبل ${dayWord(st.pay_by)}`}` }), h("button", { type: "button", class: "btn sm", text: "افتحها", onclick: () => settlementView(e) }))) : null,
+      full && e.status === "active" && (e.must_change_pin || !e.has_pin) ? h("div", { class: "invite" }, h("p", null, `${e.gender === "F" ? "ما دخلت" : "ما دخل"} موقع الموظفين للحين.`), small("أرسل له دخوله", () => sendLogin(e, () => route({ quiet: true })))) : null,
       e.missing_docs && e.missing_docs.length ? h("p", { class: "warn-note", text: `ناقصه: ${e.missing_docs.join("، ")}.` }) : null,
       h("div", { class: "split" },
         h("div", { class: "stack" },

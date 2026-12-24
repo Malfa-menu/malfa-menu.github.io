@@ -774,9 +774,15 @@ class T9StaySignedIn(Base):
         self.assertEqual(st, 200, d)
         self.assertGreater(db.q1("SELECT expires_at FROM sessions WHERE token_hash=?", (row["token_hash"],))["expires_at"], "2027-11-01")
         # Reset PIN from the dashboard: signed out everywhere.
-        self.admin.call("POST", f"/api/admin/employees/{e['id']}/reset-pin", {})
+        pin = self.admin.call("POST", f"/api/admin/employees/{e['id']}/reset-pin", {})[1]["pin"]
         st, d = c.call("GET", "/api/portal/home")
         self.assertEqual(st, 401)
+        # The list of sign-ins knows he has not used the new PIN yet, and never carries the PIN itself.
+        row = lambda: next(x for x in self.admin.call("GET", "/api/admin/employees")[1]["employees"] if x["id"] == e["id"])
+        self.assertEqual((row()["must_change_pin"], bool(row()["pin_issued_at"]), "pin_hash" in row()), (1, True, False))
+        self.assertEqual(c.call("POST", "/api/portal/login", {"login": "7901", "pin": pin})[0], 200)
+        c.call("POST", "/api/portal/pin", {"current": pin, "new": "246813"})
+        self.assertEqual(row()["must_change_pin"], 0)
 
 
 class TAPayrollEdits(Base):

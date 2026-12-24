@@ -343,6 +343,7 @@ MIGRATIONS = [
     ("swap_requests", "admin_note", "TEXT"),
     ("attendance_requests", "time_out", "TEXT"),    # "I worked but did not punch" carries both times
     ("employees", "job_title_en", "TEXT"),
+    ("employees", "pin_issued_at", "TEXT"),       # when the last temporary PIN was made for him
     ("announcements", "title_en", "TEXT"),
     ("announcements", "body_en", "TEXT"),
     ("payroll_runs", "submit_note", "TEXT"),        # what the preparer writes to the approver

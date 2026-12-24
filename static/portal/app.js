@@ -350,10 +350,13 @@
   }
 
   const setBalance = (l) => { S.balance = l.balance - (l.upcoming || 0); };
+  const SENT = /^#id=([\w.-]{1,40})$/;
   async function boot() {
     // One round trip instead of three: who I am, the leave types and the home page are asked for together.
     const first = !S.me && !(location.hash || "#/").replace("#/", "") ? api("GET", "/api/portal/home").catch(() => null) : null;
     const types = S.types ? null : api("GET", "/api/portal/leave-types").catch(() => null);
+    // the link in the message from the management carries his number, so the sign-in opens with it filled in
+    const sent = SENT.exec(location.hash); if (sent) { store.set("mhr_no", sent[1]); history.replaceState(null, "", "#/"); }
     try { S.me = await api("GET", "/api/portal/me"); } catch (e) { return renderLogin(); }
     if (!store.get("mhr_lang") && S.me.lang !== lang) { lang = S.me.lang; applyLang(); }
     if (S.me.must_change_pin) return renderNewPin();
@@ -384,7 +387,7 @@
     if (count) a.appendChild(h("span", { class: "badge", text: count, "aria-label": `${count} ${lang === "en" ? "new" : "جديد"}` }));
   }
   window.addEventListener("scroll", () => { if (navEl) navEl.classList.toggle("scrolled", window.scrollY > 36); }, { passive: true });
-  window.addEventListener("hashchange", () => route(true));
+  window.addEventListener("hashchange", () => (SENT.test(location.hash) ? boot() : route(true)));
   // Opened again from the home screen after a while: the page may be from yesterday, so read it again.
   let leftAt = 0;
   document.addEventListener("visibilitychange", () => {

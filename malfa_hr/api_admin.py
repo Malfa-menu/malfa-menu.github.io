@@ -516,7 +516,7 @@ def employee_create(req):
     data = read_employee(req.json())
     _unique_check(data)
     pin = security.random_pin()
-    data.update(pin_hash=security.hash_secret(pin), must_change_pin=1, created_at=db.now_s(), updated_at=db.now_s())
+    data.update(pin_hash=security.hash_secret(pin), must_change_pin=1, pin_issued_at=db.now_s(), created_at=db.now_s(), updated_at=db.now_s())
     data.setdefault("default_week", "{}")
     cols = ",".join(data.keys())
     eid = db.x(f"INSERT INTO employees({cols}) VALUES ({','.join('?' * len(data))})", tuple(data.values()))
@@ -610,7 +610,7 @@ def employee_reset_pin(req):
     eid = int(req.params["eid"])
     e = get_emp(eid)
     pin = security.random_pin()
-    db.x("UPDATE employees SET pin_hash=?, must_change_pin=1 WHERE id=?", (security.hash_secret(pin), eid))
+    db.x("UPDATE employees SET pin_hash=?, must_change_pin=1, pin_issued_at=? WHERE id=?", (security.hash_secret(pin), db.now_s(), eid))
     security.end_all_sessions("employee", eid)
     db.audit(actor(req), "employee.reset_pin", "employee", eid, {"name": e["name_ar"]})
     return {"ok": True, "pin": pin}
