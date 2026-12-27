@@ -565,3 +565,4 @@ th[aria-sort] .sort { color: var(--label); font-weight: 600; } th[aria-sort=desc
 .invite { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--card); border-radius: var(--r); padding: 12px 18px; margin-bottom: 14px; } .invite p { margin: 0; font-weight: 500; }
 .phone-row { display: flex; align-items: flex-end; gap: 10px; } .phone-row .field { flex: 1; margin: 0; } .phone-row .btn { min-height: 44px; } .phone-row input { background: var(--card); }
 .phone-row + .group-note { margin: 8px 4px 16px; }
+.foot-acts { display: flex; align-items: center; gap: 2px; } .foot-acts .ico { width: 18px; height: 18px; } .notice-offer .btn-row { flex-wrap: nowrap; }

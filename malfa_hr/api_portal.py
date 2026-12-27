@@ -4,7 +4,7 @@ import math
 import re
 from datetime import timedelta
 
-from . import attendance, db, labor, payroll, security
+from . import attendance, db, labor, payroll, push, security
 from .api_admin import (DOC_TYPES, business_today, file_response, get_emp, leave_balance, salary_certificate, save_upload,
                         validate_leave)
 from .web import HTTPError, iso, num, route, s
@@ -62,7 +62,7 @@ def me(req):
     return {"id": e["id"], "emp_no": e["emp_no"], "name_ar": e["name_ar"], "name_en": e["name_en"],
             "job_title": e["job_title"], "job_title_en": e.get("job_title_en"), "lang": e["lang"], "must_change_pin": bool(e["must_change_pin"]),
             "gender": e["gender"], "hire_date": e["hire_date"], "privacy_ack": bool(e.get("privacy_ack")),
-            "company_ar": st["company_name_ar"], "company_en": st["company_name_en"]}
+            "company_ar": st["company_name_ar"], "company_en": st["company_name_en"], "push": push.available()}
 
 
 @route("POST", "/api/portal/pin", "employee")

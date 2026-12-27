@@ -75,11 +75,13 @@ def end_session(token: str):
 
 def end_all_sessions(kind: str, user_id: int):
     db.x("DELETE FROM sessions WHERE kind=? AND user_id=?", (kind, user_id))
+    db.x("DELETE FROM push_subs WHERE kind=? AND user_id=?", (kind, user_id))       # a signed-out phone gets no notifications either
 
 
 def end_other_sessions(kind: str, user_id: int, keep_token: str):
     """After a password/PIN change: sign out every other device, keep this one."""
     db.x("DELETE FROM sessions WHERE kind=? AND user_id=? AND token_hash<>?", (kind, user_id, _token_hash(keep_token or "")))
+    db.x("DELETE FROM push_subs WHERE kind=? AND user_id=?", (kind, user_id))       # this phone signs up again by itself right after
 
 
 _DUMMY = None

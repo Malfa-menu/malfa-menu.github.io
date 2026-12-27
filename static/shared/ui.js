@@ -472,6 +472,44 @@
   function isoToday() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
   function addDays(iso, k) { const d = parseD(iso); d.setDate(d.getDate() + k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
 
-  window.MalfaUI = { mark, wordmark, appIcon, palace, avatar, h, add, clear, api, ApiError, toast, menu, modal, alertBox, confirmBox, promptBox, icon, tile, chev, filePicker, waLink, printNode, docHead, docSign, dateAr, dateEn, salaryDoc, cardify, field, input, select, formData, fileToB64,
+  // ---------------------------------------------------------------- notifications on this phone
+  const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = () => (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+  // `base` is the side of the site it is for (staff or dashboard). What was chosen is kept on this phone, not in the account.
+  function notices(base) {
+    const mem = (k, v) => { try { if (v === undefined) return localStorage.getItem(`${base}:${k}`); localStorage.setItem(`${base}:${k}`, v); } catch (e) { /* storage off */ } return null; };
+    const can = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    // on | off | denied | install (an iPhone allows it only from the home screen icon) | no
+    const state = () => (!can ? (isIOS() && !standalone() ? "install" : "no") : Notification.permission === "denied" ? "denied" : Notification.permission === "granted" && mem("on") === "1" ? "on" : "off");
+    const bytes = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    async function signUp(hello) {
+      const want = bytes((await api("GET", base)).key);
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      const has = sub && sub.options && sub.options.applicationServerKey;
+      if (has && String(new Uint8Array(has)) !== String(want)) { await sub.unsubscribe(); sub = null; }      // it was made with another key
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+      const j = sub.toJSON();
+      const r = await api("POST", base, { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, hello: !!hello });
+      mem("at", String(Date.now())); mem("address", j.endpoint);
+      return r;
+    }
+    return { state,
+      async enable() {
+        if (await Notification.requestPermission() !== "granted") return state();
+        const r = await signUp(true); mem("on", "1");
+        return r.sent ? "on" : "silent";
+      },
+      async disable() {
+        mem("on", "0");
+        const endpoint = mem("address"); if (endpoint) await api("POST", `${base}/remove`, { endpoint });
+      },
+      // The phone may renew its address, and a new PIN signs every phone out: put this one back on the list, quietly.
+      sync(now) { if (state() === "on" && (now || Date.now() - Number(mem("at") || 0) > 6 * 3600e3)) signUp(false).catch(() => {}); },
+      onOpen(go) { if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (ev) => { if (ev.data && ev.data.open) go(ev.data.open); }); } };
+  }
+
+  window.MalfaUI = { isIOS, standalone, notices, mark, wordmark, appIcon, palace, avatar, h, add, clear, api, ApiError, toast, menu, modal, alertBox, confirmBox, promptBox, icon, tile, chev, filePicker, waLink, printNode, docHead, docSign, dateAr, dateEn, salaryDoc, cardify, field, input, select, formData, fileToB64,
     money, n, date, dayName, dayShort, time, hm, parseD, isoToday, addDays, onAuthError: null };
 })();

@@ -124,6 +124,12 @@ CREATE INDEX IF NOT EXISTS idx_week_hist ON week_history(employee_id, effective_
 
 CREATE TABLE IF NOT EXISTS news_seen (             -- what an employee has put away from "new for you"
   employee_id INTEGER NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (employee_id, key));
+CREATE TABLE IF NOT EXISTS app_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL);     -- the site's own signing key for notifications
+CREATE TABLE IF NOT EXISTS push_subs (             -- phones that asked for notifications
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, user_id INTEGER NOT NULL, endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+  site TEXT, created_at TEXT, last_ok TEXT, fails INTEGER NOT NULL DEFAULT 0, UNIQUE(kind, endpoint));
+CREATE TABLE IF NOT EXISTS push_sent (             -- what each person was already told
+  kind TEXT NOT NULL, user_id INTEGER NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (kind, user_id, key));
 CREATE TABLE IF NOT EXISTS shift_history (
   id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL, effective_date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
   break_minutes INTEGER NOT NULL DEFAULT 0, day_overrides TEXT NOT NULL DEFAULT '{}', created_by TEXT, created_at TEXT);

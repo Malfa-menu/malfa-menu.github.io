@@ -1,5 +1,6 @@
 FROM python:3.12-slim
 WORKDIR /app
+RUN pip install --no-cache-dir "cryptography>=42"
 COPY run.py ./
 COPY malfa_hr ./malfa_hr
 COPY static ./static

@@ -270,3 +270,4 @@ h1:focus-visible, h1:focus { outline: none; }
 .shift { border-end-end-radius: 60px; }
 .login-p .palace { flex: none; align-self: center; width: min(560px, 100% + 40px); margin: 0 -20px -1px; --l: 0%; --r: 0%; } .login-p .palace .base { color: var(--label); opacity: .42; }
 .row .val.num, .row.total b.num { min-width: 6.4em; text-align: right; }
+.nt-card { margin-top: 14px; } .nt-card .rico { flex: none; }

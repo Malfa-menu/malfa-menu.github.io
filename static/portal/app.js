@@ -71,12 +71,22 @@
     mp_from_phone: ["من الجوال", "from phone"],
     mp_how: ["طريقة تفعيل الموقع", "How to turn on location"],
     hs_title: ["خلّ ملفى على شاشتك الرئيسية", "Put Malfa on your home screen"],
-    hs_sub: ["تفتحها مثل التطبيق وتبصم بضغطة. أول مرة تفتحها من الأيقونة تدخل رقمك ورمزك مرة وحدة، وبعدها تبقى داخل.",
-             "Open it like an app and punch in one tap. The first time you open it from the icon, sign in once; after that you stay signed in."],
+    hs_sub: ["تفتحها مثل التطبيق، وتوصلك الإشعارات. أول مرة تفتحها من الأيقونة تدخل رقمك ورمزك مرة وحدة، وبعدها تبقى داخل.",
+             "Open it like an app and get notifications. The first time you open it from the icon, sign in once; after that you stay signed in."],
     hs_ios: [["اضغط زر المشاركة في Safari (المربع اللي فيه سهم لفوق).", "اختر \"إضافة إلى الشاشة الرئيسية\".", "اضغط \"إضافة\"."],
              ["Tap Share in Safari (the square with an arrow).", "Choose \"Add to Home Screen\".", "Tap \"Add\"."]],
     hs_android: [["اضغط ⋮ فوق في كروم.", "اختر \"إضافة إلى الشاشة الرئيسية\" أو \"تثبيت التطبيق\".", "اضغط \"إضافة\"."],
                  ["Tap ⋮ at the top of Chrome.", "Choose \"Add to Home screen\" or \"Install app\".", "Tap \"Add\"."]],
+    nt_title: ["الإشعارات", "Notifications"], nt_on: ["شغالة", "On"], nt_off: ["مو مفعلة", "Off"], nt_enable: ["فعّل الإشعارات", "Turn on notifications"], nt_disable: ["أوقف الإشعارات", "Turn off notifications"],
+    nt_card: ["يوصلك الخبر على جوالك", "Get the news on your phone"], nt_later: ["مو الحين", "Not now"],
+    nt_what: ["إشعار إذا انرد على طلبك، أو تغيّر جدولك، أو نزلت قسيمتك. المبالغ ما تظهر فيه.", "A notification when a request is answered, your schedule changes or your payslip is ready. It never shows amounts."],
+    nt_is_on: ["توصلك على هذا الجوال أخبار طلباتك وجدولك وقسيمتك والإعلانات.", "This phone gets news about your requests, schedule, payslips and announcements."],
+    nt_done: ["اشتغلت، وأرسلنا لك إشعار تجربة", "They're on. We sent you a test"], nt_silent: ["تفعّلت، لكن إشعار التجربة ما انرسل. أوقفها وفعّلها مرة ثانية بعد شوي.", "They're on, but the test didn't go out. Turn them off and on again in a while."], nt_stopped: ["وقفت الإشعارات", "Notifications are off"],
+    nt_denied: ["جوالك مانع إشعارات ملفى. اسمح لها من الإعدادات وارجع هنا.", "Your phone blocks Malfa's notifications. Allow them in Settings, then come back here."],
+    nt_deny_ios: [["افتح إعدادات الآيفون ثم الإشعارات.", "اختر ملفى.", "فعّل \"السماح بالإشعارات\"."], ["Open iPhone Settings, then Notifications.", "Choose Malfa.", "Turn on \"Allow Notifications\"."]],
+    nt_deny_android: [["اضغط الرمز اللي على يسار عنوان الموقع فوق.", "اختر الأذونات ثم الإشعارات.", "اسمح بها."], ["Tap the symbol beside the site address at the top.", "Choose Permissions, then Notifications.", "Allow them."]],
+    nt_ios: ["على الآيفون تشتغل الإشعارات من أيقونة ملفى على الشاشة الرئيسية. أضفها أول، ثم افتح الموقع منها وفعّل الإشعارات.", "On iPhone, notifications work from the Malfa icon on the home screen. Add it first, then open the site from it and turn them on."],
+    nt_no: ["متصفحك ما يدعم الإشعارات. افتح الموقع من Chrome.", "Your browser doesn't support notifications. Open the site in Chrome."],
     hs_install: ["أضفها الحين", "Add it now"], hs_done: ["تم، لا تذكرني", "Done, don't remind me"],
     
     mp_ios: [["الإعدادات ← الخصوصية والأمان ← خدمات الموقع: تأكد إنها شغالة.",
@@ -273,7 +283,7 @@
       btn.disabled = true;
       try {
         const r = await api("POST", "/api/portal/login", { login: id.value, pin: pin.input.value });
-        store.set("mhr_no", id.value.trim());
+        store.set("mhr_no", id.value.trim()); S.fresh = true;
         if (r.must_change_pin) S.tempPin = pin.input.value;
         if (r.lang && r.lang !== lang && !store.get("mhr_lang")) { lang = r.lang; applyLang(); }
         boot();
@@ -312,7 +322,7 @@
         first = v; step = "rep"; return show();
       }
       if (v !== first) { step = "new"; return show(t("pin_diff")); }
-      try { await api("POST", "/api/portal/pin", { current: cur, new: v }); toast(t("pin_saved")); opts.done(); }
+      try { await api("POST", "/api/portal/pin", { current: cur, new: v }); toast(t("pin_saved")); S.fresh = true; PUSH.sync(true); opts.done(); }
       catch (e) { step = opts.first ? "new" : "cur"; show(errText(e.message)); }
     };
     host.append(title, sub, slot, err, dots);
@@ -362,7 +372,7 @@
     else if (S.me.lang !== lang) api("POST", "/api/portal/lang", { lang }).catch(() => {});        // chosen before signing in: the notices follow it too
     if (S.me.must_change_pin) return renderNewPin();
     if (!S.me.privacy_ack) return renderPrivacy();
-    shell();
+    shell(); PUSH.sync(S.fresh); S.fresh = false;
     if (types) { const r = await types || await api("GET", "/api/portal/leave-types"); S.types = r.types; S.limits = r; setBalance(r.leave); }
     S.first = first ? await first : null;
     route();
@@ -444,7 +454,7 @@
         h("p", { text: date(d.date, { weekday: "long", day: "numeric", month: "long" }) })),
         h("button", { class: "langbtn", type: "button", lang: lang === "en" ? "ar" : "en", "aria-label": t("switch_to"), text: lang === "en" ? "ع" : "EN", onclick: () => setLang(lang === "en" ? "ar" : "en") })),
       card,
-      newsSection(d.news),
+      newsSection(d.news), noticesCard(),
       sec(t("this_week")), weekStrip(d.upcoming),
       sec(t("shortcuts")),
       h("div", { class: "quick" }, act(t("new_leave"), "leaf", () => leaveForm()), act(t("new_advance"), "money", advanceForm),
@@ -508,7 +518,7 @@
   }
 
   const position = (opts) => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, no, opts));
-  const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isIOS = U.isIOS;
   let askedLocation = false;
 
   function shiftCard(d) {
@@ -656,12 +666,35 @@
     return wrap;
   }
 
+  // Notifications: offered once on the home page, and always found under the account.
+  const PUSH = U.notices("/api/portal/push");
+  PUSH.onOpen((hash) => { if (location.hash === hash) route(true); else location.hash = hash; });
+  async function turnOn() {
+    const r = await PUSH.enable();
+    if (r === "on") toast(t("nt_done")); else if (r === "silent") toast(t("nt_silent"), true, { ms: 7000 }); else if (r === "denied") noticesSheet();
+    return r === "on" || r === "silent";
+  }
+  function noticesSheet() {
+    const st = PUSH.state(), ios = isIOS(), again = () => { if ((location.hash || "").startsWith("#/account")) route(); };
+    const steps = (k) => h("ol", { class: "steps-list" }, T[k][lang === "en" ? 1 : 0].map((x) => h("li", { text: x })));
+    const lead = (k) => h("p", { class: "prose", text: t(k) });
+    if (st === "on") modal(t("nt_title"), lead("nt_is_on"), [{ label: t("close") }, { label: t("nt_disable"), kind: "danger", run: async () => { await PUSH.disable(); toast(t("nt_stopped")); again(); } }]);
+    else if (st === "off") modal(t("nt_title"), lead("nt_what"), [{ label: t("nt_enable"), kind: "primary", run: async () => { await turnOn(); again(); } }], { guard: false });
+    else modal(t("nt_title"), h("div", null, lead(st === "install" ? "nt_ios" : st === "denied" ? "nt_denied" : "nt_no"), st === "no" ? null : [gap(14), steps(st === "install" ? "hs_ios" : ios ? "nt_deny_ios" : "nt_deny_android")]), [{ label: t("close") }]);
+  }
+  function noticesCard() {
+    if (!S.me.push || PUSH.state() !== "off" || store.get("mhr_nt_later") === "1") return null;
+    const card = h("section", { class: "hs-card nt-card" }, h("div", { class: "hs-head" }, ico("bell"), h("div", null, h("h2", { text: t("nt_card") }), h("p", { text: t("nt_what") }))),
+      h("div", { class: "btn-row" }, h("button", { class: "btn primary", type: "button", text: t("nt_enable"), onclick: async (ev) => { const b = ev.currentTarget; b.disabled = true; try { if (await turnOn()) card.remove(); } catch (e) { say(e); } b.disabled = false; } }),
+        h("button", { class: "btn quiet", type: "button", text: t("nt_later"), onclick: () => { store.set("mhr_nt_later", "1"); card.remove(); } })));
+    return card;
+  }
+
   // Offered once, after the first punch has worked: how to keep the site as an app icon.
   let installEvent = null;
   window.addEventListener("beforeinstallprompt", (ev) => { ev.preventDefault(); installEvent = ev; });
   function homeScreenCard() {
-    const standalone = (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone;
-    if (standalone || store.get("mhr_hs_done") === "1" || store.get("mhr_punched") !== "1") return null;
+    if (U.standalone() || store.get("mhr_hs_done") === "1" || (store.get("mhr_punched") !== "1" && !(S.me.push && PUSH.state() === "install"))) return null;
     const ios = isIOS(), steps = T[ios ? "hs_ios" : "hs_android"][lang === "en" ? 1 : 0];
     const card = h("section", { class: "hs-card" },
       h("div", { class: "hs-head" }, U.appIcon(), h("div", null, h("h2", { text: t("hs_title") }), h("p", { text: t("hs_sub") }))),
@@ -897,9 +930,9 @@
       sec(t("pay_docs")),
       list(item("money", { href: "#/payslips" }, t("payslips")), item("doc", { href: "#/documents" }, t("documents")), item("share", { onclick: salaryCert }, t("salary_cert"), t("salary_cert_sub"))),
       sec(t("settings")),
-      list(item("globe", { onclick: () => setLang(lang === "en" ? "ar" : "en") }, t("language"), null, t("lang_name")), item("lock", { onclick: pinForm }, t("change_pin")), item("person", { onclick: renderPrivacyInfo }, t("privacy_title"))),
+      list(item("globe", { onclick: () => setLang(lang === "en" ? "ar" : "en") }, t("language"), null, t("lang_name")), S.me.push ? item("bell", { onclick: noticesSheet }, t("nt_title"), null, t(PUSH.state() === "on" ? "nt_on" : "nt_off")) : null, item("lock", { onclick: pinForm }, t("change_pin")), item("person", { onclick: renderPrivacyInfo }, t("privacy_title"))),
       gap(20),
-      list(row({ cls: "danger", onclick: async () => { await api("POST", "/api/portal/logout").catch(() => {}); S.me = null; renderLogin(); } }, h("span", { text: t("logout") }))),
+      list(row({ cls: "danger", onclick: async () => { await PUSH.disable().catch(() => {}); await api("POST", "/api/portal/logout").catch(() => {}); S.me = null; renderLogin(); } }, h("span", { text: t("logout") }))),
       h("div", { class: "brand-foot" }, h("div", { class: "salwa", "aria-hidden": "true" }), U.wordmark("brand-wordmark", "ملفى")));
   }
   function renderPrivacyInfo() {

@@ -1,0 +1,30 @@
+{
+  "id": "/admin",
+  "name": "ملفى HR",
+  "short_name": "ملفى HR",
+  "start_url": "/admin",
+  "scope": "/admin",
+  "dir": "rtl",
+  "lang": "ar",
+  "display": "standalone",
+  "background_color": "#F1F0ED",
+  "theme_color": "#F1F0ED",
+  "icons": [
+    {
+      "src": "/static/shared/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/shared/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/shared/icon-mask.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

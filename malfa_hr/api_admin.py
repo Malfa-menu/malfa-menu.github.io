@@ -6,7 +6,7 @@ import re
 import secrets
 from datetime import timedelta
 
-from . import adms, attendance, db, importers, labor, payroll, security
+from . import adms, attendance, db, importers, labor, payroll, push, security
 from .web import HTTPError, Response, choice, hhmm, iso, num, obj, route, s
 
 EMP_FIELDS_TEXT = ["emp_no", "device_pin", "name_ar", "name_en", "nationality", "id_number", "phone", "email",
@@ -191,7 +191,7 @@ def me(req):
     st = db.get_settings()
     return {"id": u["id"], "username": u["username"], "name": u["name"], "role": u["role"], "is_owner": u["role"] == "owner",
             "must_change": bool(u["must_change"]), "company": st["company_name_ar"],
-            "today": business_today().isoformat()}
+            "today": business_today().isoformat(), "push": push.available()}
 
 
 @route("POST", "/api/admin/password", "admin")

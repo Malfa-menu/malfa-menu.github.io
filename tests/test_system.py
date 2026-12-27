@@ -1134,6 +1134,193 @@ class TDPages(Base):
             self.assertIn(call(method, path, body)[0], (400, 404), path)
 
 
+class TFNotices(Base):
+    """Notifications: the encryption against the RFC's own example, then who is told what, through a stand-in for Apple and Google."""
+    tearDownClass = classmethod(T4Security.tearDownClass.__func__)
+
+    @classmethod
+    def setUpClass(cls):
+        import http.server
+        import threading
+        cls.box, cls.answer = [], {}
+
+        class Service(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                cls.box.append((self.path.split("/")[-1], dict(self.headers), body))
+                self.send_response(cls.answer.get(self.path.split("/")[-1], 201))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        cls.service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
+        threading.Thread(target=cls.service.serve_forever, daemon=True).start()
+        os.environ["MALFA_PUSH_TEST"] = f"http://127.0.0.1:{cls.service.server_port}/"
+        T4Security.setUpClass.__func__(cls)
+        cls.phones = {}
+
+    def phone(self, client, side, name, **more):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from malfa_hr import push
+        key = ec.generate_private_key(ec.SECP256R1())
+        auth = os.urandom(16)
+        self.phones[name] = (key, auth)
+        return client.call("POST", f"/api/{side}/push", {"endpoint": os.environ["MALFA_PUSH_TEST"] + name, "p256dh": push.b64(push._point(key)), "auth": push.b64(auth), **more})
+
+    def read(self, name, wait=1, quiet=False):
+        """The messages this phone got since the last look, opened with its own key."""
+        import struct
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+        from malfa_hr import push
+        end = time.time() + (0.6 if quiet else 5)
+        while time.time() < end and (quiet or sum(b[0] == name for b in self.box) < wait):
+            time.sleep(0.05)
+        mine = [b for b in self.box if b[0] == name]
+        self.box[:] = [b for b in self.box if b[0] != name]
+        key, auth = self.phones[name]
+        out = []
+        for _, _, body in mine:
+            salt, size, n = body[:16], *struct.unpack("!IB", body[16:21])
+            theirs, data = body[21:21 + n], body[21 + n:]
+            shared = key.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), theirs))
+            hk = lambda s_, i, info, ln: HKDF(algorithm=hashes.SHA256(), length=ln, salt=s_, info=info).derive(i)
+            ikm = hk(auth, shared, b"WebPush: info\0" + push._point(key) + theirs, 32)
+            text = AESGCM(hk(salt, ikm, b"Content-Encoding: aes128gcm\0", 16)).decrypt(hk(salt, ikm, b"Content-Encoding: nonce\0", 12), data, None)
+            self.assertEqual(text[-1:], b"\x02")
+            out.append(json.loads(text[:-1]))
+        return out
+
+    def staff(self, no, **kw):
+        e = mk_emp(no, no, **kw)
+        db.x("UPDATE employees SET pin_hash=?, must_change_pin=0, privacy_ack='x' WHERE id=?", (security.hash_secret("246813"), e["id"]))
+        c = Client(f"http://127.0.0.1:{self.port}")
+        self.assertEqual(c.call("POST", "/api/portal/login", {"login": no, "pin": "246813"})[0], 200)
+        return db.q1("SELECT * FROM employees WHERE id=?", (e["id"],)), c
+
+    def test_a_the_rfc_example(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from malfa_hr import push
+        mine = ec.derive_private_key(int.from_bytes(push.unb64("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"), "big"), ec.SECP256R1())
+        got = push.encrypt(b"When I grow up, I want to be a watermelon", "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+                           "BTBZMqHH6r4Tts7J_aSIgg", push.unb64("DGv6ra1nlYgDCS1FRnbzlw"), mine)
+        self.assertEqual(push.b64(got), "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN")
+        self.assertTrue(push.SERVICES.fullmatch("https://web.push.apple.com/QOabc-_") and push.SERVICES.fullmatch("https://fcm.googleapis.com/fcm/send/x:y"))
+        for bad in ("http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.com/x", "https://169.254.169.254/latest", "https://evilpush.apple.com.x/y", "https://a@web.push.apple.com/x", "https://xpush.apple.com/1"):
+            self.assertFalse(push.SERVICES.fullmatch(bad), bad)
+
+    def test_b_staff_and_office(self):
+        O = self.admin
+        db.set_setting("payroll_approver", None)
+        a, ca = self.staff("7941", name_ar="سالم أحمد")
+        b, cb = self.staff("7942", lang="en", name_en="Bilal Khan")
+        O.call("POST", "/api/admin/announcements", {"title": "قديم", "body": "قبل ما يفعّل"})
+        self.assertEqual(ca.call("GET", "/api/portal/me")[1]["push"], True)
+        self.assertEqual(len(ca.call("GET", "/api/portal/push")[1]["key"]), 87)
+        self.assertEqual(ca.call("POST", "/api/portal/push", {"endpoint": "https://example.com/x", "p256dh": "x", "auth": "y"})[0], 400)
+        self.assertEqual(self.phone(ca, "portal", "salem", hello=True), (200, {"ok": True, "sent": True}))
+        self.assertEqual(self.phone(cb, "portal", "bilal")[0], 200)
+        self.assertEqual(self.phone(O, "admin", "boss")[0], 200)
+        self.assertEqual([m["title"] for m in self.read("salem")], ["الإشعارات اشتغلت"])
+        self.assertEqual(self.read("salem", quiet=True), [])                    # the older announcement is not news
+
+        # signed with the site's own key, for this service, in the way the services ask
+        O.call("POST", "/api/admin/announcements", {"title": "اجتماع", "body": "الأحد 5", "title_en": "Meeting", "body_en": "Sunday 5"})
+        time.sleep(0.5)
+        head = next(h for n, h, _ in self.box if n == "salem")
+        self.assertEqual((head["Content-Encoding"], head["Ttl"] if "Ttl" in head else head["TTL"]), ("aes128gcm", "86400"))
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec, utils
+        from malfa_hr import push
+        t, k = re.fullmatch(r"vapid t=(\S+), k=(\S+)", head["Authorization"]).groups()
+        h_, c_, s_ = t.split(".")
+        raw = push.unb64(s_)
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), push.unb64(k)).verify(
+            utils.encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")), f"{h_}.{c_}".encode(), ec.ECDSA(hashes.SHA256()))
+        self.assertEqual(json.loads(push.unb64(c_))["aud"], os.environ["MALFA_PUSH_TEST"][:-1])
+        self.assertEqual([(m["title"], m["body"]) for m in self.read("salem")], [("اجتماع", "الأحد 5")])
+        self.assertEqual([(m["title"], m["body"]) for m in self.read("bilal")], [("Meeting", "Sunday 5")])
+
+        # a leave: the office is told, then he is told, with no type and no reason in the text
+        st, d = ca.call("POST", "/api/portal/leaves", {"leave_type": "sick", "start_date": "2026-11-30", "end_date": "2026-12-01", "reason": "تعبان"})
+        self.assertEqual(st, 200, d)
+        m = self.read("boss")
+        self.assertEqual([(x["title"], x["body"], x["url"]) for x in m], [("طلب إجازة جديد", "سالم، من 30 نوفمبر إلى 1 ديسمبر", "/admin#/requests")])
+        self.assertEqual(O.call("POST", f"/api/admin/leaves/{d['id']}/decide", {"decision": "approved"})[0], 200)
+        m = self.read("salem")
+        self.assertEqual([(x["title"], x["body"]) for x in m], [("انقبلت إجازتك", "من 30 نوفمبر إلى 1 ديسمبر")])
+        # an advance: no amounts anywhere
+        st, d = cb.call("POST", "/api/portal/advances", {"amount": 777, "months": 2, "consent": True})
+        self.assertEqual(st, 200, d)
+        self.assertEqual([(x["title"], x["body"]) for x in self.read("boss")], [("طلب سلفة جديد", "اختبار")])
+        O.call("POST", f"/api/admin/advances/{d['id']}/decide", {"decision": "rejected", "note": "777"})
+        m = self.read("bilal")
+        self.assertEqual([x["title"] for x in m], ["Your advance was not approved"])
+        self.assertNotIn("777", json.dumps(m))
+        # shifts: one message for what one save changed
+        self.assertEqual(O.call("POST", "/api/admin/roster", {"employee_id": a["id"], "dates": ["2026-12-02", "2026-12-03"], "shift_id": 2})[0], 200)
+        m = self.read("salem")
+        self.assertEqual([(x["title"], x["body"], x["url"]) for x in m], [("تغيّر جدولك", "يومين تغيّرت. شف جدولك", "/#/schedule")])
+        # a swap goes round: colleague, office, both
+        st, d = ca.call("POST", "/api/portal/swaps", {"date": "2026-12-02", "target_id": b["id"]})
+        self.assertEqual(st, 200, d)
+        self.assertEqual([(x["title"], x["body"]) for x in self.read("bilal")], [("اختبار wants to swap with you" if not a["name_en"] else "Test wants to swap with you", "Wednesday 2 December")])
+        self.assertEqual(cb.call("POST", f"/api/portal/swaps/{d['id']}/respond", {"accept": True})[0], 200)
+        self.assertEqual([x["title"] for x in self.read("boss")], ["تبديل شفت ينتظر موافقتك"])
+        self.assertEqual(O.call("POST", f"/api/admin/swaps/{d['id']}/decide", {"decision": "approved"})[0], 200)
+        self.assertEqual([x["title"] for x in self.read("salem")], ["انقبل تبديل الشفت"])
+        self.assertEqual([x["title"] for x in self.read("bilal")], ["Your shift swap is approved"])
+        self.assertEqual([self.read(n, quiet=True) for n in ("salem", "bilal", "boss")], [[], [], []])      # nothing twice
+
+        # a phone that is gone is forgotten; one that fails gets it later
+        self.answer.update(salem=503)
+        O.call("POST", "/api/admin/announcements", {"title": "مرة ثانية"})
+        self.assertEqual(len(self.read("salem")), 1)
+        self.answer.pop("salem")
+        self.answer.update(bilal=410)
+        O.call("POST", "/api/admin/announcements", {"title": "آخر واحد"})
+        self.assertEqual({x["title"] for x in self.read("salem", 2)}, {"مرة ثانية", "آخر واحد"})
+        time.sleep(0.4)
+        self.assertIsNone(db.q1("SELECT 1 FROM push_subs WHERE user_id=? AND kind='employee'", (b["id"],)))
+        # a new PIN signs his phone out, and signing out of the site turns it off
+        O.call("POST", f"/api/admin/employees/{a['id']}/reset-pin", {})
+        self.assertIsNone(db.q1("SELECT 1 FROM push_subs WHERE user_id=? AND kind='employee'", (a["id"],)))
+        self.assertEqual(O.call("POST", "/api/admin/push/remove", {"endpoint": os.environ["MALFA_PUSH_TEST"] + "boss"})[0], 200)
+        self.assertIsNone(db.q1("SELECT 1 FROM push_subs"))
+        for e in (a, b):
+            db.x("UPDATE employees SET status='inactive' WHERE id=?", (e["id"],))
+        db.x("DELETE FROM announcements")
+
+    def test_c_payroll_and_supervisor(self):
+        from malfa_hr import push
+        db.x("INSERT INTO admins(username, name, pass_hash, role, active, created_at) VALUES ('boss2','سليمان العصيمي','x','admin',1,?), ('floor','مشرف','x','supervisor',1,?)", (db.now_s(), db.now_s()))
+        boss, floor, me = (db.q1("SELECT * FROM admins WHERE username=?", (u,)) for u in ("boss2", "floor", "admin"))
+        db.set_setting("payroll_approver", boss["id"])
+        rid = db.x("INSERT INTO payroll_runs(cycle_start, cycle_end, status, submitted_by, submitted_by_name, submitted_at) VALUES ('2031-01-21','2031-02-20','submitted',?,?,?)", (me["id"], "محمد ذيب", db.now_s()))
+        db.audit("admin:admin", "payroll.submit", "payroll_run", rid, {})
+        t = lambda u: [(m["title"], m["body"]) for m in push.office_messages(u) if m["keys"][0].startswith("run:")]
+        self.assertEqual((t(boss), t(me), t(floor)), ([("المسير ينتظر موافقتك", "فبراير 2031، رفعه محمد")], [], []))
+        db.x("UPDATE payroll_runs SET status='draft', submitted_by=NULL, returned_at=?, returned_by_name='سليمان العصيمي', return_note='9999' WHERE id=?", (db.now_s(), rid))
+        self.assertEqual((t(boss), t(me)), ([], [("رجع لك المسير للتعديل", "فبراير 2031، افتحه وشف ملاحظة سليمان")]))
+        db.x("UPDATE payroll_runs SET status='approved', submitted_by=?, returned_at=NULL, approved_at=?, approved_by_name='سليمان العصيمي' WHERE id=?", (me["id"], db.now_s(), rid))
+        self.assertEqual((t(boss), t(me)), ([], [("انقبل المسير", "فبراير 2031، وافق عليه سليمان")]))
+        e = mk_emp("7945", "7945")
+        db.x("INSERT INTO leave_requests(employee_id, leave_type, start_date, end_date, days, status, created_at) VALUES (?,?,?,?,1,'pending',?)", (e["id"], "sick", "2026-11-29", "2026-11-29", db.now_s()))
+        db.x("INSERT INTO attendance_requests(employee_id, date, kind, status, created_at) VALUES (?,?,'missing_in','pending',?)", (e["id"], "2026-11-24", db.now_s()))
+        kinds = lambda u: {m["keys"][0].split(":")[0] for m in push.office_messages(u)}
+        self.assertIn("leave", kinds(boss))
+        self.assertEqual(kinds(floor), {"fix"})
+        db.x("DELETE FROM leave_requests WHERE employee_id=?", (e["id"],))
+        db.x("DELETE FROM attendance_requests WHERE employee_id=?", (e["id"],))
+        db.x("DELETE FROM payroll_runs WHERE id=?", (rid,))
+        db.x("DELETE FROM admins WHERE username IN ('boss2','floor')")
+        db.x("UPDATE employees SET status='inactive' WHERE id=?", (e["id"],))
+        db.set_setting("payroll_approver", None)
+
+
 class TECouncil(Base):
     """What the December 2026 council reproduced: money that went wrong around the calculation."""
     setUpClass = classmethod(T4Security.setUpClass.__func__)

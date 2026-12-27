@@ -14,7 +14,7 @@ import time
 from http import HTTPStatus
 from urllib.parse import quote
 
-from . import db, server
+from . import db, push, server
 
 os.environ.setdefault("MALFA_TRUST_PROXY", "1")      # the host's proxy puts the real client in X-Forwarded-For
 os.environ.setdefault("MALFA_QUIET", "1")
@@ -81,6 +81,14 @@ class _WSGIHandler(server.Handler):
         self.result = (status, headers, b"" if self.command == "HEAD" else body)
 
 
+class _Answer(list):
+    """The body of an answer. The host calls close() once it has gone out: such hosts have no background threads, so phones are told then."""
+
+    def close(self):
+        if push.due():
+            push.run()
+
+
 _init_lock = threading.Lock()
 _ready = False
 _last_maintenance = 0.0
@@ -120,4 +128,4 @@ def application(environ, start_response):
     except ValueError:
         phrase = ""
     start_response(f"{status} {phrase}".strip(), headers)
-    return [body]
+    return _Answer([body])

@@ -20,7 +20,7 @@ for _ext, _type in ((".js", "application/javascript"), (".css", "text/css"), (".
     mimetypes.add_type(_type, _ext)
 
 from . import adms, db, security
-from . import api_admin, api_portal  # noqa: F401  (registers routes)
+from . import api_admin, api_portal, push  # noqa: F401  (registers routes)
 from .web import HTTPError, Req, Response, match, route
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -193,20 +193,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def do_GET(self):
-        self.dispatch("GET")
+    def handle_and_notify(self, method):
+        self.dispatch(method)
+        if not self.adms_only and push.due():       # the answer is already with him; phones are told in the background
+            threading.Thread(target=push.run, daemon=True).start()
 
-    def do_HEAD(self):
-        self.dispatch("GET")
+    def do_GET(self):
+        self.handle_and_notify("GET")
+
+    do_HEAD = do_GET
 
     def do_POST(self):
-        self.dispatch("POST")
+        self.handle_and_notify("POST")
 
     def do_PUT(self):
-        self.dispatch("PUT")
+        self.handle_and_notify("PUT")
 
     def do_DELETE(self):
-        self.dispatch("DELETE")
+        self.handle_and_notify("DELETE")
 
     def dispatch(self, method):
         parts = urlsplit(self.path)
@@ -255,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
             extra = dict(res.headers)
             extra["Cache-Control"] = "no-store"
             return self._send(res.status, res.body, res.content_type, extra, req.set_cookies)
+        if method != "GET":
+            push.wake()
         self._send(200, json.dumps(res, ensure_ascii=False, default=str), "application/json; charset=utf-8",
                    {"Cache-Control": "no-store"}, req.set_cookies)
 
@@ -270,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
             rel = "portal/index.html"
         elif path in ("/admin", "/admin/"):
             rel = "admin/index.html"
+        elif path == "/sw.js":          # it has to live at the top of the site to serve both pages
+            rel = "shared/sw.js"
         elif path.startswith("/static/"):
             rel = path[len("/static/"):]
         else:
@@ -283,6 +291,8 @@ class Handler(BaseHTTPRequestHandler):
         with open(full, "rb") as fh:
             data = fh.read()
         cache = "public, max-age=31536000, immutable" if versioned else "public, max-age=300"
+        if path == "/sw.js":
+            cache = "no-cache"
         if full.endswith(".html"):
             # Each file's address carries its version, so after an update a phone never mixes old and new files.
             cache = "no-cache"

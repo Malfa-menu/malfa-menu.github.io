@@ -118,7 +118,7 @@
       navEl,
       sideNow = h("a", { class: "side-now", href: "#/" }),
       h("div", { class: "side-foot" }, isSup() ? h("button", { type: "button", class: "linkish", title: "غيّر كلمة مرورك", text: S.me.name || S.me.username, onclick: passwordSheet }) : h("span", { text: S.me.name || S.me.username }),
-        h("button", { class: "btn sm ghost", onclick: logout, text: "خروج" })));
+        h("span", { class: "foot-acts" }, S.me.push ? h("button", { type: "button", class: "btn sm ghost", "aria-label": "الإشعارات", title: "الإشعارات", onclick: noticesSheet }, icon("bell")) : null, h("button", { class: "btn sm ghost", onclick: logout, text: "خروج" }))));
     mainEl = h("main", { id: "main", tabindex: "-1" });
     mtabEl = h("nav", { class: "mtab", "aria-label": "القائمة" });
     for (const href of MTABS) {
@@ -135,12 +135,13 @@
     for (const [href, label, ic, color] of navItems().filter((x) => !MTABS.includes(x[0]))) {
       list.appendChild(h("a", { href, onclick: () => m.close() }, tile(ic, color), h("span", { class: "lbl", text: label }), chev()));
     }
-    const out = h("div", { class: "more-list", style: { marginTop: "22px" } }, isSup() ? h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); m.close(); passwordSheet(); } }, tile("lock", "var(--gray)"), h("span", { class: "lbl", text: "كلمة مرورك" })) : null,
+    const out = h("div", { class: "more-list", style: { marginTop: "22px" } }, S.me.push ? h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); m.close(); noticesSheet(); } }, tile("bell", "var(--gray)"), h("span", { class: "lbl", text: "الإشعارات" })) : null, isSup() ? h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); m.close(); passwordSheet(); } }, tile("lock", "var(--gray)"), h("span", { class: "lbl", text: "كلمة مرورك" })) : null,
       h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); m.close(); logout(); } }, tile("out", "var(--red)"), h("span", { class: "lbl", style: { color: "var(--red)" }, text: "تسجيل الخروج" })));
     m = modal("ملفى", h("div", null, list, out), [{ label: "تم" }]);
   }
 
   async function logout() {
+    await PUSH.disable().catch(() => {});
     await api("POST", "/api/admin/logout").catch(() => {});
     S.me = null;
     renderLogin();
@@ -266,7 +267,7 @@
       err.textContent = "";
       try {
         await api("POST", "/api/admin/login", { username: user.value, password: pass.value });
-        await boot();
+        await boot(); PUSH.sync(true);
       } catch (e) { err.textContent = e.message; }
     });
     loginBox("ملفى", "إدارة الموارد البشرية", form);
@@ -295,6 +296,7 @@
     shell();
     route();
     refreshBadges();
+    PUSH.sync();
   }
   window.addEventListener("hashchange", route);
 
@@ -506,7 +508,7 @@
     const hidden = new Set();      // decided from here and still inside its six seconds
     const draw = () => {
       const g = floorNow(d);
-      clear(view).append(head("اليوم في ملفى", `${dayWord(d.date, true)}، ${time(d.now)}`),
+      clear(view).append(head("اليوم في ملفى", `${dayWord(d.date, true)}، ${time(d.now)}`), ...[noticesOffer()].filter(Boolean),
         d.board.length ? floorSlab(d, g, refresh) : h("section", { class: "slab now-slab" }, U.palace(0), h("h2", { text: "أضف أول موظف" }), h("p", { text: "أضف الموظفين وجدولهم، وتشوف هنا مين موجود ومين متأخر." }), h("div", null, h("a", { class: "btn primary", href: "#/employees", text: "الموظفين" }))),
         h("div", { class: "today-grid" }, needsCard(d, rv, reqs.filter((q) => !hidden.has(q.key)), refresh), h("div", { class: "stack" }, d.board.length ? boardCard(d, g) : null, cycleStrip(d))));
     };
@@ -2334,9 +2336,33 @@
     await shifts(); await show(on);
     return h("div", null, head("الإعدادات", null), h("div", { class: "toolbar" }, tabs(TABS, on, show)), box);
   }
+  // Notifications on this phone or computer: requests, swaps and the payroll that wait for him.
+  const PUSH = U.notices("/api/admin/push");
+  PUSH.onOpen((hash) => { if (location.hash === hash) route({ quiet: true }); else location.hash = hash; });
+  async function turnOn() {
+    const r = await PUSH.enable();
+    if (r === "on") toast("اشتغلت الإشعارات، وأرسلنا لك إشعار تجربة"); else if (r === "silent") toast("تفعّلت، لكن إشعار التجربة ما انرسل. أوقفها وفعّلها مرة ثانية بعد شوي.", true, { ms: 7000 }); else if (r === "denied") noticesSheet();
+    return r === "on" || r === "silent";
+  }
+  function noticesSheet() {
+    const st = PUSH.state(), steps = (list) => h("ol", { class: "steps-list" }, list.map((x) => h("li", { text: x }))), lead = (text) => h("p", { class: "lead-in", text });
+    const what = isSup() ? "يوصلك إشعار إذا وصل طلب تصحيح بصمة أو تبديل شفت." : "يوصلك إشعار إذا وصل طلب جديد من موظف، أو انتظرك المسير أو رجع لك. المبالغ ما تظهر فيه.";
+    if (st === "on") modal("الإشعارات", lead(`شغالة على هذا الجهاز. ${what}`), [{ label: "إغلاق" }, { label: "أوقف الإشعارات", kind: "danger", run: async () => { await PUSH.disable(); toast("وقفت الإشعارات على هذا الجهاز"); } }]);
+    else if (st === "off") modal("الإشعارات", lead(what), [{ label: "فعّل الإشعارات", kind: "primary", run: async () => { if (await turnOn()) document.querySelectorAll(".notice-offer").forEach((x) => x.remove()); } }], { guard: false });
+    else if (st === "install") modal("الإشعارات", h("div", null, lead("على الآيفون تشتغل من أيقونة ملفى على الشاشة الرئيسية. أضفها أول، ثم افتح الداشبورد منها وسجل دخولك مرة وحدة، وفعّل الإشعارات."), steps(["اضغط زر المشاركة في Safari (المربع اللي فيه سهم لفوق).", "اختر \"إضافة إلى الشاشة الرئيسية\".", "اضغط \"إضافة\"."])), [{ label: "إغلاق" }]);
+    else if (st === "denied") modal("الإشعارات", h("div", null, lead("جهازك مانع إشعارات ملفى. اسمح لها وارجع هنا."), steps(U.isIOS() ? ["افتح إعدادات الآيفون ثم الإشعارات.", "اختر ملفى HR.", "فعّل \"السماح بالإشعارات\"."] : ["اضغط الرمز اللي على يسار عنوان الموقع فوق.", "اختر الأذونات أو إعدادات الموقع، ثم الإشعارات.", "اسمح بها."])), [{ label: "إغلاق" }]);
+    else modal("الإشعارات", lead("هذا المتصفح ما يدعم الإشعارات. افتح الداشبورد من Chrome."), [{ label: "إغلاق" }]);
+  }
+  function noticesOffer() {
+    let later = null; try { later = localStorage.getItem("mhr_nt_later_admin"); } catch (e) { /* storage off */ }
+    if (!S.me.push || later === "1" || !["off", "install"].includes(PUSH.state())) return null;
+    const el = h("div", { class: "invite notice-offer" }, h("p", null, "خلّ الطلبات توصلك إشعار على هذا الجهاز."), h("div", { class: "btn-row" },
+      h("button", { type: "button", class: "btn sm plain", text: "مو الحين", onclick: () => { try { localStorage.setItem("mhr_nt_later_admin", "1"); } catch (e) { /* storage off */ } el.remove(); } }), h("button", { type: "button", class: "btn sm", text: "فعّلها", onclick: noticesSheet })));
+    return el;
+  }
   function passwordSheet() {
     const f = h("div", { class: "grid" }, field("الحالية", input("current", "", { type: "password", autocomplete: "current-password", dir: "ltr" })), field("الجديدة", input("new", "", { type: "password", autocomplete: "new-password", dir: "ltr" }), "10 أحرف على الأقل"));
-    modal("كلمة مرورك", f, [{ label: "احفظ", kind: "primary", run: async () => { await api("POST", "/api/admin/password", formData(f)); toast("تغيرت كلمة المرور"); } }]);
+    modal("كلمة مرورك", f, [{ label: "احفظ", kind: "primary", run: async () => { await api("POST", "/api/admin/password", formData(f)); toast("تغيرت كلمة المرور"); PUSH.sync(true); } }]);
   }
 
   boot();
