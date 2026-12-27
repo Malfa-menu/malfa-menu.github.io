@@ -1361,6 +1361,16 @@ class TECouncil(Base):
         self.assertEqual(labor.eos_award(4000, "2021-01-01", "2025-12-31", "resignation")["factor"], round(1 / 3, 4))
         self.drop(e)
 
+
+    def test_start_date_corrected_to_an_earlier_day(self):
+        """A contract that starts before the date first entered: its salary replaces the first one from its own first day."""
+        e = mk_emp("7961", "7961", hire="2026-02-12", basic=3500, housing=1500, transport=0, other_allowance=0)
+        st, d = self.admin.call("PUT", f"/api/admin/employees/{e['id']}", {"hire_date": "2026-02-01", "basic": 3000, "housing": 1000, "transport": 500, "salary_effective": "2026-02-01"})
+        self.assertEqual(st, 200, d)
+        rows = db.q("SELECT effective_date, basic FROM salary_history WHERE employee_id=? ORDER BY effective_date", (e["id"],))
+        self.assertEqual([(r["effective_date"], r["basic"]) for r in rows], [("2026-02-01", 3000)])
+        self.drop(e)
+
     def test_n_final_check(self):
         """What the last review reproduced: money counted twice or lost at the edges."""
         self.ready()

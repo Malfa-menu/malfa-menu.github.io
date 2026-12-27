@@ -567,7 +567,9 @@ def employee_update(req):
         if plan:
             from .payroll_export import day_ar
             raise HTTPError(400, f"فيه راتب جديد مجدول من {day_ar(plan['effective_date'])}. ألغه من صفحته أول، ثم عدّل الراتب")
-        db.x("DELETE FROM salary_history WHERE employee_id=? AND effective_date >= ? AND effective_date > ?", (eid, since, e["hire_date"]))
+        # His first salary stays as history, unless this one starts before it (the start date was corrected to an earlier day).
+        first = e["hire_date"] if since >= e["hire_date"] else ""
+        db.x("DELETE FROM salary_history WHERE employee_id=? AND effective_date >= ? AND effective_date > ?", (eid, since, first))
         record_salary(eid, new, since, who)
         data.update(new)
         log["salary"] = {"from": payroll.r2(sum(now.values())), "to": payroll.r2(sum(new.values())), "since": since}
